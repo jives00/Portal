@@ -29,6 +29,12 @@ try {
   if (c) Object.assign(T, { rev: c.rev || 0, lists: c.lists || [], items: c.items || [], queue: c.queue || [] });
 } catch {}
 
+/* Which parent tasks are folded up (subtasks hidden). A per-browser view preference, not synced. */
+const FOLD_KEY = 'portal-todo-folded-v1';
+let folded = new Set();
+try { folded = new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch {}
+const saveFolded = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch {} };
+
 const $ = (id) => document.getElementById(id);
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rev: T.rev, lists: T.lists, items: T.items, queue: T.queue })); } catch {} };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -271,7 +277,8 @@ function rowHtml(i, top) {
   }
   const kids = top ? subs(i.id) : [];
   const due = i.dueDate ? `<span class="td-due${!i.doneAt && i.dueDate < today() ? ' over' : ''}" title="Due date">${e(dueLabel(i.dueDate))}</span>` : '';
-  const count = kids.length ? `<span class="td-subcount" title="Subtasks done">${kids.filter((k) => k.doneAt).length}/${kids.length}</span>` : '';
+  const isFolded = folded.has(i.id);
+  const count = kids.length ? `<button class="td-subcount${isFolded ? ' folded' : ''}" data-fold="${e(i.id)}" aria-expanded="${!isFolded}" title="${isFolded ? 'Show' : 'Hide'} subtasks (${kids.filter((k) => k.doneAt).length} of ${kids.length} done)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>${kids.filter((k) => k.doneAt).length}/${kids.length}</button>` : '';
   const others = top ? lists().filter((l) => l.id !== i.listId) : [];
   return `<div class="td-row">
     ${CHECK(i)}
@@ -288,8 +295,8 @@ function itemRow(i, top = true) {
   const e = T.esc;
   const kids = top ? subs(i.id) : [];
   const adding = top && T.subAdd === i.id;
-  const subList = kids.length || adding
-    ? `<ul class="td-subs">${kids.map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
+  const subList = (kids.length && !folded.has(i.id)) || adding
+    ? `<ul class="td-subs">${(folded.has(i.id) ? [] : kids).map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
     : '';
   return `<li class="td-item${top ? '' : ' td-sub'}${i.doneAt ? ' is-done' : ''}" draggable="${T.edit === i.id ? 'false' : 'true'}" data-id="${e(i.id)}">${rowHtml(i, top)}${subList}</li>`;
 }
@@ -401,7 +408,8 @@ export function initTodo({ api, esc, toast }) {
     else if (d.undone) patchItem(d.undone, { done: false });
     else if (d.del) removeItem(d.del);
     else if (d.text) { T.edit = d.text; invalidate(); render(); root.querySelector('[data-edit-text]')?.focus(); }
-    else if (d.addsub) { T.subAdd = d.addsub; invalidate(); render(); root.querySelector('.td-subin')?.focus(); }
+    else if (d.fold) { if (folded.has(d.fold)) folded.delete(d.fold); else folded.add(d.fold); saveFolded(); invalidate(); render(); }
+    else if (d.addsub) { folded.delete(d.addsub); saveFolded(); T.subAdd = d.addsub; invalidate(); render(); root.querySelector('.td-subin')?.focus(); }
     else if (d.saveEdit) saveEdit(d.saveEdit);
     else if ('cancelEdit' in d) { T.edit = null; invalidate(); render(); }
     else if (d.rename) { T.rename = d.rename; invalidate(); render(); }
