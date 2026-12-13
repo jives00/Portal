@@ -29,6 +29,12 @@ try {
   if (c) Object.assign(T, { rev: c.rev || 0, lists: c.lists || [], items: c.items || [], queue: c.queue || [] });
 } catch {}
 
+/* Which parent tasks are folded up (subtasks hidden). A per-browser view preference, not synced. */
+const FOLD_KEY = 'portal-todo-folded-v1';
+let folded = new Set();
+try { folded = new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch {}
+const saveFolded = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch {} };
+
 const $ = (id) => document.getElementById(id);
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rev: T.rev, lists: T.lists, items: T.items, queue: T.queue })); } catch {} };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -110,24 +116,24 @@ async function refresh() {
 
 /* ---------- actions ---------- */
 
-function addItem(listId, text, parentId = null) {
+function addItem(listId, text, parentId = null, dueDate = null) {
   text = text.trim();
   if (!text) return;
   const sibs = parentId ? subs(parentId) : openItems(listId);
   // New items go on top of a list; a new subtask goes under the others.
   const order = !sibs.length ? 0 : parentId ? ord(sibs[sibs.length - 1]) + 1 : ord(sibs[0]) - 1;
-  const item = { id: uid(), listId, text, parentId, order, doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
-  op('POST', 'api/todo/items', { id: item.id, listId, text, parentId, order, createdAt: item.createdAt }, () => T.items.push(item));
+  const item = { id: uid(), listId, text, parentId, order, dueDate, doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
+  op('POST', 'api/todo/items', { id: item.id, listId, text, parentId, order, dueDate, createdAt: item.createdAt }, () => T.items.push(item));
 }
 
-const PATCH_KEYS = ['listId', 'text', 'order', 'parentId'];
+const PATCH_KEYS = ['listId', 'text', 'order', 'parentId', 'dueDate'];
 
 /** Changes an item (and its subtasks, which follow it). `label` makes the change undoable. */
 function patchItem(id, patch, label) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
   const kids = T.items.filter((x) => live(x) && x.parentId === id);
-  const before = { listId: it.listId, text: it.text, order: it.order, parentId: it.parentId, doneAt: it.doneAt };
+  const before = { listId: it.listId, text: it.text, order: it.order, parentId: it.parentId, dueDate: it.dueDate ?? null, doneAt: it.doneAt };
   const kidsBefore = kids.map((k) => ({ k, listId: k.listId, doneAt: k.doneAt }));
   const body = {};
   op('PATCH', `api/todo/items/${id}`, body, () => {
@@ -147,7 +153,7 @@ function patchItem(id, patch, label) {
     op('PATCH', `api/todo/items/${id}`, b, () => {
       Object.assign(it, before);
       for (const x of kidsBefore) Object.assign(x.k, { listId: x.listId, doneAt: x.doneAt });
-      Object.assign(b, { listId: before.listId, text: before.text, order: before.order, parentId: before.parentId, done: !!before.doneAt });
+      Object.assign(b, { listId: before.listId, text: before.text, order: before.order, parentId: before.parentId, dueDate: before.dueDate, done: !!before.doneAt });
     });
   });
 }
@@ -161,21 +167,37 @@ function removeItem(id) {
   setUndo('Deleted', () => op('PATCH', `api/todo/items/${id}`, { deleted: false }, () => { it.deletedAt = null; for (const k of kids) k.deletedAt = null; }));
 }
 
-/** Puts an item before or after `target` (an item id), or last in `listId` when there is no target. */
-function dropItem(id, { listId, target, after }) {
+/**
+ * Moves a dragged item. `nestUnder` makes it a subtask of that item (last in its subtasks).
+ * Otherwise it goes before or after `target` (an item id), or last when there is no target:
+ * among a parent's subtasks if both are subtasks of one parent, else among a list's top-level items
+ * (a subtask dropped there becomes a top-level item again).
+ */
+function dropItem(id, { listId, target, after, nestUnder }) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
-  const sibs = (it.parentId ? subs(it.parentId) : openItems(listId)).filter((x) => x.id !== id);
+  if (nestUnder) {
+    const parent = T.items.find((x) => x.id === nestUnder);
+    if (!parent || parent.parentId || parent.id === id || it.parentId === parent.id || subs(id).length) return;
+    const sibs = subs(parent.id);
+    const order = sibs.length ? ord(sibs[sibs.length - 1]) + 1 : 0;
+    patchItem(id, { parentId: parent.id, listId: parent.listId, order }, `Made a subtask of ${parent.text.length > 24 ? parent.text.slice(0, 24) + '…' : parent.text}`);
+    return;
+  }
+  const t = target && T.items.find((x) => x.id === target);
+  const among = it.parentId && t && t.parentId === it.parentId;
+  const sibs = (among ? subs(it.parentId) : openItems(listId)).filter((x) => x.id !== id);
   let at = target ? sibs.findIndex((x) => x.id === target) : sibs.length;
   if (at < 0) return;
   if (target && after) at += 1;
   const order = between(sibs[at - 1] && ord(sibs[at - 1]), sibs[at] && ord(sibs[at]));
   const patch = {};
   if (order !== it.order) patch.order = order;
-  if (!it.parentId && listId !== it.listId) patch.listId = listId;
+  if (it.parentId && !among) { patch.parentId = null; patch.listId = listId; }
+  else if (!it.parentId && listId !== it.listId) patch.listId = listId;
   if (!Object.keys(patch).length) return;
   const to = T.lists.find((l) => l.id === listId);
-  patchItem(id, patch, patch.listId ? `Moved to ${to?.name ?? 'list'}` : undefined);
+  patchItem(id, patch, patch.listId || 'parentId' in patch ? (patch.parentId === null ? 'Made a top-level item' : `Moved to ${to?.name ?? 'list'}`) : undefined);
 }
 
 /** Moves a list box next to another; the box lands where the other one was. */
@@ -231,6 +253,16 @@ function removeList(id) {
 
 /* ---------- rendering ---------- */
 
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/** "Dec 24", with the year when it isn't this one. The date is display only; nothing reminds. */
+function dueLabel(day) {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(y !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+}
+const ICON_PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+
 const CHECK = (i) => (i.doneAt ? `<button class="td-check on" data-undone="${T.esc(i.id)}" aria-label="Mark not done" title="Put back"></button>` : `<button class="td-check" data-done="${T.esc(i.id)}" aria-label="Mark done" title="Done"></button>`);
 
 function rowHtml(i, top) {
@@ -238,12 +270,15 @@ function rowHtml(i, top) {
   if (T.edit === i.id) {
     return `<div class="td-row editing">
       <input class="field td-edit" data-edit-text value="${e(i.text)}" maxlength="500" aria-label="Item text">
+      <input class="field td-edit-due" type="date" data-edit-due value="${e(i.dueDate || '')}" aria-label="Due date">
       <button class="dd-link" data-save-edit="${e(i.id)}">Save</button>
       <button class="dd-link" data-cancel-edit>Cancel</button>
     </div>`;
   }
   const kids = top ? subs(i.id) : [];
-  const count = kids.length ? `<span class="td-subcount" title="Subtasks done">${kids.filter((k) => k.doneAt).length}/${kids.length}</span>` : '';
+  const due = i.dueDate ? `<span class="td-due${!i.doneAt && i.dueDate < today() ? ' over' : ''}" title="Due date">${e(dueLabel(i.dueDate))}</span>` : '';
+  const isFolded = folded.has(i.id);
+  const count = kids.length ? `<button class="td-subcount${isFolded ? ' folded' : ''}" data-fold="${e(i.id)}" aria-expanded="${!isFolded}" title="${isFolded ? 'Show' : 'Hide'} subtasks (${kids.filter((k) => k.doneAt).length} of ${kids.length} done)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>${kids.filter((k) => k.doneAt).length}/${kids.length}</button>` : '';
   const others = top ? lists().filter((l) => l.id !== i.listId) : [];
   return `<div class="td-row">
     ${CHECK(i)}
@@ -252,7 +287,7 @@ function rowHtml(i, top) {
     <select class="td-move" data-move="${e(i.id)}" aria-label="Move to list" title="Move to another list">
       <option value="">⇄</option>${others.map((l) => `<option value="${e(l.id)}">${e(l.name)}</option>`).join('')}
     </select>` : ''}
-    <button class="td-x" data-del="${e(i.id)}" aria-label="Delete" title="Delete">×</button>
+    <button class="td-x" data-del="${e(i.id)}" aria-label="Delete" title="Delete">×</button>${due}
   </div>`;
 }
 
@@ -260,8 +295,8 @@ function itemRow(i, top = true) {
   const e = T.esc;
   const kids = top ? subs(i.id) : [];
   const adding = top && T.subAdd === i.id;
-  const subList = kids.length || adding
-    ? `<ul class="td-subs">${kids.map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
+  const subList = (kids.length && !folded.has(i.id)) || adding
+    ? `<ul class="td-subs">${(folded.has(i.id) ? [] : kids).map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
     : '';
   return `<li class="td-item${top ? '' : ' td-sub'}${i.doneAt ? ' is-done' : ''}" draggable="${T.edit === i.id ? 'false' : 'true'}" data-id="${e(i.id)}">${rowHtml(i, top)}${subList}</li>`;
 }
@@ -281,7 +316,7 @@ function listHead(list) {
     ? `<span class="dd-confirm">Delete ${e(list.name)}? Its items move to ToDo.
         <button class="dd-link danger" data-remove-list="${e(list.id)}">Delete</button>
         <button class="dd-link" data-cancel-confirm>Cancel</button></span>`
-    : `<button class="dd-link" data-rename="${e(list.id)}">Rename</button><button class="dd-link" data-ask-remove="${e(list.id)}">Delete</button>`;
+    : `<button class="td-ib" data-rename="${e(list.id)}" aria-label="Rename list" title="Rename">${ICON_PENCIL}</button><button class="td-ib danger" data-ask-remove="${e(list.id)}" aria-label="Delete list" title="Delete">${ICON_TRASH}</button>`;
   return `<span class="td-grip" title="Drag to rearrange the lists" aria-hidden="true">⋮⋮</span><h2>${e(list.name)}</h2><span class="meta">${n}</span><span class="sp"></span>${actions}`;
 }
 
@@ -294,7 +329,8 @@ function panelFor(list) {
   el.dataset.list = list.id;
   el.innerHTML = `<div class="td-head"></div>
     <form class="td-add" autocomplete="off">
-      <input class="field td-text-in" name="text" maxlength="500" placeholder="Add to this list" aria-label="Add an item">
+      <input class="field td-text-in" name="text" maxlength="500" placeholder="Add item" aria-label="Add an item">
+      <input class="field td-due-in" name="due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
       <button class="iconbtn td-plus" aria-label="Add" title="Add (Enter)" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
     </form>
     <div class="td-body"></div>`;
@@ -303,8 +339,9 @@ function panelFor(list) {
   const text = form.querySelector('.td-text-in');
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    addItem(list.id, text.value);
+    addItem(list.id, text.value, null, form.elements.due.value || null);
     text.value = '';
+    form.elements.due.value = '';
     text.focus();
   });
   T.panels.set(list.id, p);
@@ -371,7 +408,8 @@ export function initTodo({ api, esc, toast }) {
     else if (d.undone) patchItem(d.undone, { done: false });
     else if (d.del) removeItem(d.del);
     else if (d.text) { T.edit = d.text; invalidate(); render(); root.querySelector('[data-edit-text]')?.focus(); }
-    else if (d.addsub) { T.subAdd = d.addsub; invalidate(); render(); root.querySelector('.td-subin')?.focus(); }
+    else if (d.fold) { if (folded.has(d.fold)) folded.delete(d.fold); else folded.add(d.fold); saveFolded(); invalidate(); render(); }
+    else if (d.addsub) { folded.delete(d.addsub); saveFolded(); T.subAdd = d.addsub; invalidate(); render(); root.querySelector('.td-subin')?.focus(); }
     else if (d.saveEdit) saveEdit(d.saveEdit);
     else if ('cancelEdit' in d) { T.edit = null; invalidate(); render(); }
     else if (d.rename) { T.rename = d.rename; invalidate(); render(); }
@@ -387,7 +425,7 @@ export function initTodo({ api, esc, toast }) {
     patchItem(s.dataset.move, { listId: s.value, order: ord(openItems(s.value)[0] ?? { order: 1 }) - 1 }, `Moved to ${to?.name ?? 'list'}`);
   });
   root.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
+    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text], [data-edit-due]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
     if (ev.key === 'Escape' && ev.target.closest('.editing, .td-rename, .td-subform')) { ev.stopPropagation(); T.edit = null; T.rename = null; T.subAdd = null; invalidate(); render(); }
   });
   root.addEventListener('submit', (ev) => {
@@ -415,35 +453,45 @@ export function initTodo({ api, esc, toast }) {
   });
 
   /* Drag and drop. A list box is picked up by the grip on its title; an item by anywhere on its row.
-   * Items go before or after the row they are dropped on, or last when dropped on the box itself.
-   * A subtask can only be reordered among its own parent's subtasks. */
-  const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'dragging'));
+   * Items go before or after the row they are dropped on, or last when dropped on the box itself;
+   * dropped on the middle of a row, an item becomes a subtask of it (one level deep). */
+  const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest', 'dragging'));
   const stopDrag = () => {
     T.drag = null;
     root.querySelectorAll('.td-list[draggable]').forEach((n) => n.removeAttribute('draggable'));
     marks();
     if (T.dirty) render();
   };
-  /** Where a dragged item would land: { panel, li, after } or null if it can't go here. */
+  /**
+   * Where a dragged item would land, from the pointer: { panel, li, after, nest } or null.
+   * On a top-level row the middle half nests the item under it (when it has no subtasks of its own),
+   * and the top and bottom quarters put it before or after. Over a row's subtasks it nests too.
+   */
   const itemTarget = (ev) => {
     const panel = ev.target.closest?.('.td-list');
     if (!panel) return null;
     const dragged = T.items.find((x) => x.id === T.drag.id);
     if (!dragged) return null;
-    if (dragged.parentId) {
-      const li = ev.target.closest('.td-sub');
-      if (!li || li.dataset.id === dragged.id) return null;
-      const sib = T.items.find((x) => x.id === li.dataset.id);
-      if (!sib || sib.parentId !== dragged.parentId) return null;
-      const r = li.getBoundingClientRect();
-      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
+    const canNest = !subs(dragged.id).length;
+    const subLi = ev.target.closest('.td-sub');
+    if (dragged.parentId && subLi && subLi.dataset.id !== dragged.id) {
+      const sib = T.items.find((x) => x.id === subLi.dataset.id);
+      if (sib && sib.parentId === dragged.parentId) {
+        const r = subLi.getBoundingClientRect();
+        return { panel, li: subLi, after: ev.clientY > r.top + r.height / 2 };
+      }
     }
     const li = ev.target.closest('.td-item:not(.td-sub)');
-    if (li && li.dataset.id !== dragged.id) {
-      const r = li.getBoundingClientRect();
-      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
-    }
-    return li ? null : { panel, li: null, after: true };
+    if (!li) return dragged.parentId ? null : { panel, li: null, after: true };
+    if (li.dataset.id === dragged.id) return null;
+    const row = li.querySelector(':scope > .td-row') || li;
+    const r = row.getBoundingClientRect();
+    if (!canNest) return { panel, li, after: ev.clientY > li.getBoundingClientRect().top + li.getBoundingClientRect().height / 2 };
+    const f = (ev.clientY - r.top) / r.height;
+    if (f < 0.25) return { panel, li, after: false };
+    if (f > 1 && !dragged.parentId) return { panel, li, nest: true }; // over its subtasks
+    if (f > 0.75 && f <= 1) return { panel, li, after: true };
+    return li.dataset.id === dragged.parentId ? null : { panel, li, nest: true };
   };
   root.addEventListener('mousedown', (ev) => {
     const grip = ev.target.closest?.('.td-grip');
@@ -469,7 +517,7 @@ export function initTodo({ api, esc, toast }) {
     markDrop(ev);
   });
   function markDrop(ev) {
-    root.querySelectorAll('.drop, .drop-before, .drop-after').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after'));
+    root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest'));
     if (T.drag.kind === 'list') {
       const panel = ev.target.closest?.('.td-list');
       if (!panel || panel.dataset.list === T.drag.id) return;
@@ -480,7 +528,7 @@ export function initTodo({ api, esc, toast }) {
     const tg = itemTarget(ev);
     if (!tg) return;
     ev.preventDefault();
-    if (tg.li) tg.li.classList.add(tg.after ? 'drop-after' : 'drop-before');
+    if (tg.li) tg.li.classList.add(tg.nest ? 'drop-nest' : tg.after ? 'drop-after' : 'drop-before');
     else tg.panel.classList.add('drop');
   }
   root.addEventListener('drop', (ev) => {
@@ -497,7 +545,7 @@ export function initTodo({ api, esc, toast }) {
     const tg = itemTarget(ev);
     T.drag = null;
     marks();
-    if (tg) dropItem(drag.id, { listId: tg.panel.dataset.list, target: tg.li?.dataset.id, after: tg.after });
+    if (tg) dropItem(drag.id, { listId: tg.panel.dataset.list, target: tg.nest ? undefined : tg.li?.dataset.id, after: tg.after, nestUnder: tg.nest ? tg.li.dataset.id : undefined });
   });
   document.addEventListener('dragend', stopDrag);
 
@@ -514,10 +562,14 @@ function invalidate() {
 function saveEdit(id) {
   const li = $('todoBody').querySelector(`.td-item[data-id="${CSS.escape(id)}"] .editing`);
   const text = li?.querySelector('[data-edit-text]').value.trim();
+  const due = li?.querySelector('[data-edit-due]')?.value || null;
   T.edit = null;
   const it = T.items.find((x) => x.id === id);
   invalidate();
-  if (text && it && text !== it.text) patchItem(id, { text });
+  const patch = {};
+  if (text && it && text !== it.text) patch.text = text;
+  if (it && li && due !== (it.dueDate || null)) patch.dueDate = due;
+  if (Object.keys(patch).length) patchItem(id, patch);
   else render();
 }
 

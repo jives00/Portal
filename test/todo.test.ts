@@ -80,6 +80,18 @@ describe('TodoStore', () => {
     expect(s.patchList(l.id, { name: 'Vacation' }).name).toBe('Vacation');
   });
 
+  it('stores an optional due date and lets it be changed or cleared', () => {
+    const s = mk();
+    expect(s.addItem({ text: 'a' }).dueDate).toBeNull();
+    const b = s.addItem({ text: 'b', dueDate: '2026-12-24' });
+    expect(b.dueDate).toBe('2026-12-24');
+    expect(s.patchItem(b.id, { text: 'b2' }).dueDate).toBe('2026-12-24');
+    expect(s.patchItem(b.id, { dueDate: '2027-01-02' }).dueDate).toBe('2027-01-02');
+    expect(s.patchItem(b.id, { dueDate: null }).dueDate).toBeNull();
+    expect(() => s.addItem({ text: 'x', dueDate: 'tomorrow' })).toThrow();
+    expect(() => s.addItem({ text: 'x', dueDate: '2026-13-45' })).toThrow();
+  });
+
   it('reorders items and lists by order', () => {
     const s = mk();
     const a = s.addItem({ text: 'a' });
