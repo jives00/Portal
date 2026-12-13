@@ -287,7 +287,7 @@ function rowHtml(i, top) {
   const others = top ? lists().filter((l) => l.id !== i.listId) : [];
   return `<div class="td-row">
     ${CHECK(i)}
-    <span class="td-text" data-text="${e(i.id)}" title="Click to edit">${e(i.text)}</span>${count}
+    <span class="td-text${kids.length ? ' fit' : ''}" data-text="${e(i.id)}" title="Click to edit">${e(i.text)}</span>${count}
     ${top ? `<button class="td-act" data-addsub="${e(i.id)}" aria-label="Add subtask" title="Add subtask">+</button>
     <select class="td-move" data-move="${e(i.id)}" aria-label="Move to list" title="Move to another list">
       <option value="">⇄</option>${others.map((l) => `<option value="${e(l.id)}">${e(l.name)}</option>`).join('')}

@@ -527,7 +527,8 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .td-sub .td-check { width: 15px; height: 15px; }
 .td-item.is-done > .td-row .td-text, .td-item.done .td-text { color: var(--ink-3); text-decoration: line-through; }
 .td-item.done .td-text { cursor: default; }
-.td-subcount { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--ink-3); background: none; border: 0; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.td-text.fit { flex: 0 1 auto; }
+.td-subcount { flex: none; margin-right: auto; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--ink-3); background: none; border: 0; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
 .td-subcount:hover { color: var(--ink); background: rgba(255,255,255,.1); }
 .td-subcount svg { width: 12px; height: 12px; transition: transform .12s; }
 .td-subcount.folded svg { transform: rotate(-90deg); }
