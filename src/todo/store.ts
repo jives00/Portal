@@ -20,6 +20,8 @@ const TOMBSTONE_KEEP_MS = 60 * 24 * 3600e3;
 
 const id = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
 const stamp = z.string();
+/** A calendar day, `YYYY-MM-DD`; display only (no reminders). */
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD').refine((d) => !Number.isNaN(Date.parse(d)), 'dueDate is not a date');
 
 export const ListSchema = z.object({
   id,
@@ -38,6 +40,7 @@ export const ItemSchema = z.object({
   /** Set on a subtask: the top-level item it belongs to. Subtasks stay in their parent's list. */
   parentId: id.nullable().default(null),
   order: z.number().default(0),
+  dueDate: day.nullable().default(null),
   doneAt: stamp.nullable().default(null),
   createdAt: stamp,
   updatedAt: stamp,
@@ -57,6 +60,7 @@ const ItemInput = z.object({
   text: z.string(),
   parentId: id.nullable().optional(),
   order: z.number().optional(),
+  dueDate: day.nullable().optional(),
   createdAt: stamp.optional(),
 });
 const ItemPatch = z.object({
@@ -65,6 +69,8 @@ const ItemPatch = z.object({
   /** Make it a subtask of this item, or `null` to make it a top-level item again. */
   parentId: id.nullable().optional(),
   order: z.number().optional(),
+  /** `null` clears it. */
+  dueDate: day.nullable().optional(),
   done: z.boolean().optional(),
   /** `false` brings back an item deleted a moment ago (undo). */
   deleted: z.literal(false).optional(),
@@ -154,6 +160,7 @@ export class TodoStore {
       parentId,
       // New items go on top of a list; a new subtask goes at the bottom of its parent's.
       order: input.order ?? existing?.order ?? this.edgeOrder(listId, parentId, parent ? 'end' : 'start'),
+      dueDate: input.dueDate !== undefined ? input.dueDate : (existing?.dueDate ?? null),
       doneAt: existing?.doneAt ?? null,
       createdAt: existing?.createdAt ?? input.createdAt ?? at,
       updatedAt: at,
@@ -186,6 +193,7 @@ export class TodoStore {
       parentId,
       order: patch.order ?? (parentId !== cur.parentId ? this.edgeOrder(listId, parentId, parent ? 'end' : 'start') : cur.order),
       text: patch.text ?? cur.text,
+      dueDate: patch.dueDate !== undefined ? patch.dueDate : cur.dueDate,
       doneAt: done,
       deletedAt: patch.deleted === false ? null : cur.deletedAt,
       updatedAt: at,

@@ -110,24 +110,24 @@ async function refresh() {
 
 /* ---------- actions ---------- */
 
-function addItem(listId, text, parentId = null) {
+function addItem(listId, text, parentId = null, dueDate = null) {
   text = text.trim();
   if (!text) return;
   const sibs = parentId ? subs(parentId) : openItems(listId);
   // New items go on top of a list; a new subtask goes under the others.
   const order = !sibs.length ? 0 : parentId ? ord(sibs[sibs.length - 1]) + 1 : ord(sibs[0]) - 1;
-  const item = { id: uid(), listId, text, parentId, order, doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
-  op('POST', 'api/todo/items', { id: item.id, listId, text, parentId, order, createdAt: item.createdAt }, () => T.items.push(item));
+  const item = { id: uid(), listId, text, parentId, order, dueDate, doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
+  op('POST', 'api/todo/items', { id: item.id, listId, text, parentId, order, dueDate, createdAt: item.createdAt }, () => T.items.push(item));
 }
 
-const PATCH_KEYS = ['listId', 'text', 'order', 'parentId'];
+const PATCH_KEYS = ['listId', 'text', 'order', 'parentId', 'dueDate'];
 
 /** Changes an item (and its subtasks, which follow it). `label` makes the change undoable. */
 function patchItem(id, patch, label) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
   const kids = T.items.filter((x) => live(x) && x.parentId === id);
-  const before = { listId: it.listId, text: it.text, order: it.order, parentId: it.parentId, doneAt: it.doneAt };
+  const before = { listId: it.listId, text: it.text, order: it.order, parentId: it.parentId, dueDate: it.dueDate ?? null, doneAt: it.doneAt };
   const kidsBefore = kids.map((k) => ({ k, listId: k.listId, doneAt: k.doneAt }));
   const body = {};
   op('PATCH', `api/todo/items/${id}`, body, () => {
@@ -147,7 +147,7 @@ function patchItem(id, patch, label) {
     op('PATCH', `api/todo/items/${id}`, b, () => {
       Object.assign(it, before);
       for (const x of kidsBefore) Object.assign(x.k, { listId: x.listId, doneAt: x.doneAt });
-      Object.assign(b, { listId: before.listId, text: before.text, order: before.order, parentId: before.parentId, done: !!before.doneAt });
+      Object.assign(b, { listId: before.listId, text: before.text, order: before.order, parentId: before.parentId, dueDate: before.dueDate, done: !!before.doneAt });
     });
   });
 }
@@ -231,6 +231,16 @@ function removeList(id) {
 
 /* ---------- rendering ---------- */
 
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/** "Dec 24", with the year when it isn't this one. The date is display only; nothing reminds. */
+function dueLabel(day) {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(y !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+}
+const ICON_PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+
 const CHECK = (i) => (i.doneAt ? `<button class="td-check on" data-undone="${T.esc(i.id)}" aria-label="Mark not done" title="Put back"></button>` : `<button class="td-check" data-done="${T.esc(i.id)}" aria-label="Mark done" title="Done"></button>`);
 
 function rowHtml(i, top) {
@@ -238,11 +248,13 @@ function rowHtml(i, top) {
   if (T.edit === i.id) {
     return `<div class="td-row editing">
       <input class="field td-edit" data-edit-text value="${e(i.text)}" maxlength="500" aria-label="Item text">
+      <input class="field td-edit-due" type="date" data-edit-due value="${e(i.dueDate || '')}" aria-label="Due date">
       <button class="dd-link" data-save-edit="${e(i.id)}">Save</button>
       <button class="dd-link" data-cancel-edit>Cancel</button>
     </div>`;
   }
   const kids = top ? subs(i.id) : [];
+  const due = i.dueDate ? `<span class="td-due${!i.doneAt && i.dueDate < today() ? ' over' : ''}" title="Due date">${e(dueLabel(i.dueDate))}</span>` : '';
   const count = kids.length ? `<span class="td-subcount" title="Subtasks done">${kids.filter((k) => k.doneAt).length}/${kids.length}</span>` : '';
   const others = top ? lists().filter((l) => l.id !== i.listId) : [];
   return `<div class="td-row">
@@ -252,7 +264,7 @@ function rowHtml(i, top) {
     <select class="td-move" data-move="${e(i.id)}" aria-label="Move to list" title="Move to another list">
       <option value="">⇄</option>${others.map((l) => `<option value="${e(l.id)}">${e(l.name)}</option>`).join('')}
     </select>` : ''}
-    <button class="td-x" data-del="${e(i.id)}" aria-label="Delete" title="Delete">×</button>
+    <button class="td-x" data-del="${e(i.id)}" aria-label="Delete" title="Delete">×</button>${due}
   </div>`;
 }
 
@@ -281,7 +293,7 @@ function listHead(list) {
     ? `<span class="dd-confirm">Delete ${e(list.name)}? Its items move to ToDo.
         <button class="dd-link danger" data-remove-list="${e(list.id)}">Delete</button>
         <button class="dd-link" data-cancel-confirm>Cancel</button></span>`
-    : `<button class="dd-link" data-rename="${e(list.id)}">Rename</button><button class="dd-link" data-ask-remove="${e(list.id)}">Delete</button>`;
+    : `<button class="td-ib" data-rename="${e(list.id)}" aria-label="Rename list" title="Rename">${ICON_PENCIL}</button><button class="td-ib danger" data-ask-remove="${e(list.id)}" aria-label="Delete list" title="Delete">${ICON_TRASH}</button>`;
   return `<span class="td-grip" title="Drag to rearrange the lists" aria-hidden="true">⋮⋮</span><h2>${e(list.name)}</h2><span class="meta">${n}</span><span class="sp"></span>${actions}`;
 }
 
@@ -294,7 +306,8 @@ function panelFor(list) {
   el.dataset.list = list.id;
   el.innerHTML = `<div class="td-head"></div>
     <form class="td-add" autocomplete="off">
-      <input class="field td-text-in" name="text" maxlength="500" placeholder="Add to this list" aria-label="Add an item">
+      <input class="field td-text-in" name="text" maxlength="500" placeholder="Add item" aria-label="Add an item">
+      <input class="field td-due-in" name="due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
       <button class="iconbtn td-plus" aria-label="Add" title="Add (Enter)" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
     </form>
     <div class="td-body"></div>`;
@@ -303,8 +316,9 @@ function panelFor(list) {
   const text = form.querySelector('.td-text-in');
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    addItem(list.id, text.value);
+    addItem(list.id, text.value, null, form.elements.due.value || null);
     text.value = '';
+    form.elements.due.value = '';
     text.focus();
   });
   T.panels.set(list.id, p);
@@ -387,7 +401,7 @@ export function initTodo({ api, esc, toast }) {
     patchItem(s.dataset.move, { listId: s.value, order: ord(openItems(s.value)[0] ?? { order: 1 }) - 1 }, `Moved to ${to?.name ?? 'list'}`);
   });
   root.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
+    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text], [data-edit-due]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
     if (ev.key === 'Escape' && ev.target.closest('.editing, .td-rename, .td-subform')) { ev.stopPropagation(); T.edit = null; T.rename = null; T.subAdd = null; invalidate(); render(); }
   });
   root.addEventListener('submit', (ev) => {
@@ -514,10 +528,14 @@ function invalidate() {
 function saveEdit(id) {
   const li = $('todoBody').querySelector(`.td-item[data-id="${CSS.escape(id)}"] .editing`);
   const text = li?.querySelector('[data-edit-text]').value.trim();
+  const due = li?.querySelector('[data-edit-due]')?.value || null;
   T.edit = null;
   const it = T.items.find((x) => x.id === id);
   invalidate();
-  if (text && it && text !== it.text) patchItem(id, { text });
+  const patch = {};
+  if (text && it && text !== it.text) patch.text = text;
+  if (it && li && due !== (it.dueDate || null)) patch.dueDate = due;
+  if (Object.keys(patch).length) patchItem(id, patch);
   else render();
 }
 
