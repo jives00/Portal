@@ -14,17 +14,17 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe('TodoStore', () => {
-  it('seeds the main list and an Ideas list', () => {
+  it('seeds only the main list', () => {
     const { lists } = mk().get();
-    expect(lists.map((l) => [l.id, l.name, l.kind])).toEqual([[MAIN_ID, 'ToDo', 'todo'], ['ideas', 'Ideas', 'ideas']]);
+    expect(lists.map((l) => [l.id, l.name])).toEqual([[MAIN_ID, 'ToDo']]);
   });
 
-  it('adds items to the main list by default and normalizes tags', () => {
+  it('adds items to the main list by default, newest on top', () => {
     const s = mk();
     const a = s.addItem({ text: '  buy filters ' });
-    expect(a).toMatchObject({ listId: MAIN_ID, text: 'buy filters', tags: [] });
-    const b = s.addItem({ listId: 'ideas', text: 'dark mode', tags: ['#Portal', 'portal', 'Dev Work'] });
-    expect(b.tags).toEqual(['portal', 'dev-work']);
+    const b = s.addItem({ text: 'second' });
+    expect(a).toMatchObject({ listId: MAIN_ID, text: 'buy filters', parentId: null });
+    expect(b.order).toBeLessThan(a.order);
   });
 
   it('rejects empty text and unknown lists', () => {
@@ -75,17 +75,82 @@ describe('TodoStore', () => {
 
   it('refuses duplicate list names and renames', () => {
     const s = mk();
-    expect(() => s.addList({ name: 'ideas' })).toThrow(/already/);
+    expect(() => s.addList({ name: 'todo' })).toThrow(/already/);
     const l = s.addList({ name: 'Trips' });
     expect(s.patchList(l.id, { name: 'Vacation' }).name).toBe('Vacation');
   });
 
-  it('counts tags on open items only', () => {
+  it('reorders items and lists by order', () => {
     const s = mk();
-    const a = s.addItem({ listId: 'ideas', text: 'a', tags: ['portal'] });
-    s.addItem({ listId: 'ideas', text: 'b', tags: ['portal', 'trips'] });
+    const a = s.addItem({ text: 'a' });
+    const b = s.addItem({ text: 'b' });
+    const c = s.addItem({ text: 'c' });
+    s.patchItem(c.id, { order: (a.order + b.order) / 2 });
+    const sorted = s.get().items.sort((x, y) => x.order - y.order).map((i) => i.text);
+    expect(sorted).toEqual(['b', 'c', 'a']);
+    const l = s.addList({ name: 'Other' });
+    expect(s.patchList(l.id, { order: -1 }).order).toBe(-1);
+  });
+
+  it('keeps subtasks one level deep, in their parent list, and moves them with it', () => {
+    const s = mk();
+    const l = s.addList({ name: 'Trip' });
+    const p = s.addItem({ text: 'plan' });
+    const c1 = s.addItem({ text: 'book', parentId: p.id });
+    const c2 = s.addItem({ text: 'pack', parentId: p.id, listId: l.id });
+    expect(c1.listId).toBe(MAIN_ID);
+    expect(c2.listId).toBe(MAIN_ID);
+    expect(c2.order).toBeGreaterThan(c1.order);
+    expect(() => s.addItem({ text: 'deep', parentId: c1.id })).toThrow(/one level/);
+    expect(() => s.addItem({ text: 'x', parentId: 'nope' })).toThrow(/No such parent/);
+    const other = s.addItem({ text: 'other' });
+    expect(() => s.patchItem(p.id, { parentId: other.id })).toThrow(/subtasks/);
+    expect(() => s.patchItem(c1.id, { listId: l.id })).toThrow(/with its parent/);
+    s.patchItem(p.id, { listId: l.id });
+    expect(s.get().items.filter((i) => i.parentId === p.id).map((i) => i.listId)).toEqual([l.id, l.id]);
+    expect(s.patchItem(c1.id, { parentId: null }).parentId).toBeNull();
+  });
+
+  it('completes, deletes and restores subtasks along with the parent', () => {
+    const s = mk();
+    const p = s.addItem({ text: 'p' });
+    const a = s.addItem({ text: 'a', parentId: p.id });
+    const b = s.addItem({ text: 'b', parentId: p.id });
     s.patchItem(a.id, { done: true });
-    expect(s.tags()).toEqual([{ tag: 'portal', count: 1 }, { tag: 'trips', count: 1 }]);
+    clock += 1000;
+    s.patchItem(p.id, { done: true });
+    expect(s.get().items.every((i) => i.doneAt)).toBe(true);
+    s.patchItem(p.id, { done: false });
+    const by = (id: string) => s.get().items.find((i) => i.id === id)!;
+    expect(by(b.id).doneAt).toBeNull();
+    expect(by(a.id).doneAt).toBeTruthy(); // done on its own earlier, stays done
+    s.removeItem(p.id);
+    expect(s.get().items).toHaveLength(0);
+    s.patchItem(p.id, { deleted: false });
+    expect(s.get().items).toHaveLength(3);
+  });
+
+  it('migrates an old file: ideas list kept, tags dropped, items ordered newest first', () => {
+    const t = '2026-12-01T00:00:00Z';
+    const old = {
+      rev: 5,
+      lists: [
+        { id: 'main', name: 'ToDo', kind: 'todo', order: 0, updatedAt: t, rev: 1, deletedAt: null },
+        { id: 'ideas', name: 'Ideas', kind: 'ideas', order: 1, updatedAt: t, rev: 2, deletedAt: null },
+      ],
+      items: [
+        { id: 'a', listId: 'ideas', text: 'older', tags: ['x'], doneAt: null, createdAt: '2026-12-01T00:00:00Z', updatedAt: t, rev: 3, deletedAt: null },
+        { id: 'b', listId: 'ideas', text: 'newer', tags: [], doneAt: null, createdAt: '2026-12-02T00:00:00Z', updatedAt: t, rev: 4, deletedAt: null },
+      ],
+    };
+    fs.writeFileSync(path.join(dir, 'todo.json'), JSON.stringify(old));
+    const s = mk();
+    const { lists, items } = s.get();
+    expect(lists.map((l) => l.name)).toEqual(['ToDo', 'Ideas']);
+    expect(items.sort((x, y) => x.order - y.order).map((i) => i.text)).toEqual(['newer', 'older']);
+    expect(items.every((i) => !('tags' in i) && i.rev > 5)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'todo.json'), 'utf8')).items[0]).not.toHaveProperty('tags');
+    expect(mk().get().rev).toBe(s.get().rev); // migrating twice changes nothing
   });
 
   it('persists, sweeps old done items and backs up daily', () => {

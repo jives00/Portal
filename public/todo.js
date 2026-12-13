@@ -1,8 +1,10 @@
-/* The ToDo tab: a main list plus lists you make, each with its own add box. An "ideas" list shows
- * one box per tag. Every list is always open. Changes apply locally first and go to the server through
- * a queue kept in localStorage, so a lost connection loses nothing: the queue replays when Portal is
- * reachable again. Ids are made here, and a create with a known id is an update on the server, so a
- * replay is safe. The same routes (/api/todo, ?since=<rev>) are what an Android app would use. */
+/* The ToDo tab: a main list plus lists you make, each with its own add box. Every list is always
+ * open. List boxes and the items in them are dragged into the order you want (the grip on a box's
+ * title moves the box); an item can have subtasks, one level deep. Changes apply locally first and go
+ * to the server through a queue kept in localStorage, so a lost connection loses nothing: the queue
+ * replays when Portal is reachable again. Ids are made here, and a create with a known id is an
+ * update on the server, so a replay is safe. The same routes (/api/todo, ?since=<rev>) are what an
+ * Android app would use. Order is a number: a moved box or item gets one between its new neighbours. */
 
 const KEY = 'portal-todo-v1';
 const MAIN = 'main';
@@ -15,8 +17,10 @@ const T = {
   edit: null, // item id being edited
   rename: null, // list id being renamed
   confirm: null, // list id asking to be deleted
+  subAdd: null, // item id whose add-subtask box is open
   newList: false,
-  drafts: {}, // listId -> { tags: [] } while an add box has chips waiting
+  drag: null, // { kind: 'item' | 'list', id } while something is being dragged
+  dirty: false, // a render was skipped during a drag
   undo: null,
   panels: new Map(),
 };
@@ -34,15 +38,16 @@ const isNetwork = (err) => err instanceof TypeError;
 
 /* ---------- data ---------- */
 
-const lists = () => T.lists.filter(live).sort((a, b) => a.order - b.order);
-const openItems = (listId) => T.items.filter((i) => live(i) && !i.doneAt && i.listId === listId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-const recentDone = () => T.items.filter((i) => live(i) && i.doneAt).sort((a, b) => b.doneAt.localeCompare(a.doneAt));
-const allTags = () => {
-  const n = new Map();
-  for (const i of T.items) if (live(i) && !i.doneAt) for (const t of i.tags) n.set(t, (n.get(t) || 0) + 1);
-  return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
-};
-const cleanTag = (s) => s.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-').slice(0, 30);
+const ord = (x) => x.order ?? 0;
+const byOrder = (a, b) => ord(a) - ord(b) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
+const lists = () => T.lists.filter(live).sort((a, b) => ord(a) - ord(b) || a.name.localeCompare(b.name));
+/** Open top-level items of a list, in the order shown. */
+const openItems = (listId) => T.items.filter((i) => live(i) && !i.parentId && !i.doneAt && i.listId === listId).sort(byOrder);
+/** Subtasks of an item, done ones included. */
+const subs = (parentId) => T.items.filter((i) => live(i) && i.parentId === parentId).sort((a, b) => ord(a) - ord(b) || a.createdAt.localeCompare(b.createdAt));
+const recentDone = () => T.items.filter((i) => live(i) && !i.parentId && i.doneAt).sort((a, b) => b.doneAt.localeCompare(a.doneAt));
+/** A number that sorts between `a` and `b` (either may be missing: the start or end of the list). */
+const between = (a, b) => (a === undefined ? (b === undefined ? 0 : b - 1) : b === undefined ? a + 1 : (a + b) / 2);
 
 /** Applies a change locally and queues it for the server. */
 function op(method, url, body, local) {
@@ -105,29 +110,44 @@ async function refresh() {
 
 /* ---------- actions ---------- */
 
-function addItem(listId, text, tags) {
+function addItem(listId, text, parentId = null) {
   text = text.trim();
   if (!text) return;
-  const item = { id: uid(), listId, text, tags: [...new Set(tags)], doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
-  op('POST', 'api/todo/items', { id: item.id, listId, text, tags: item.tags, createdAt: item.createdAt }, () => T.items.push(item));
+  const sibs = parentId ? subs(parentId) : openItems(listId);
+  // New items go on top of a list; a new subtask goes under the others.
+  const order = !sibs.length ? 0 : parentId ? ord(sibs[sibs.length - 1]) + 1 : ord(sibs[0]) - 1;
+  const item = { id: uid(), listId, text, parentId, order, doneAt: null, createdAt: now(), updatedAt: now(), rev: 0, deletedAt: null };
+  op('POST', 'api/todo/items', { id: item.id, listId, text, parentId, order, createdAt: item.createdAt }, () => T.items.push(item));
 }
 
-function patchItem(id, patch, label, undoPatch) {
+const PATCH_KEYS = ['listId', 'text', 'order', 'parentId'];
+
+/** Changes an item (and its subtasks, which follow it). `label` makes the change undoable. */
+function patchItem(id, patch, label) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
-  const before = { listId: it.listId, text: it.text, tags: [...it.tags], doneAt: it.doneAt };
+  const kids = T.items.filter((x) => live(x) && x.parentId === id);
+  const before = { listId: it.listId, text: it.text, order: it.order, parentId: it.parentId, doneAt: it.doneAt };
+  const kidsBefore = kids.map((k) => ({ k, listId: k.listId, doneAt: k.doneAt }));
   const body = {};
   op('PATCH', `api/todo/items/${id}`, body, () => {
-    if (patch.listId !== undefined) { it.listId = patch.listId; body.listId = patch.listId; }
-    if (patch.text !== undefined) { it.text = patch.text; body.text = patch.text; }
-    if (patch.tags !== undefined) { it.tags = patch.tags; body.tags = patch.tags; }
-    if (patch.done !== undefined) { it.doneAt = patch.done ? now() : null; body.done = patch.done; }
+    for (const k of PATCH_KEYS) if (patch[k] !== undefined) { it[k] = patch[k]; body[k] = patch[k]; }
+    if (patch.done !== undefined) {
+      it.doneAt = patch.done ? now() : null;
+      body.done = patch.done;
+      for (const k of kids) {
+        if (patch.done && !k.doneAt) k.doneAt = it.doneAt;
+        else if (!patch.done && k.doneAt === before.doneAt) k.doneAt = null;
+      }
+    }
+    if (patch.listId !== undefined) for (const k of kids) k.listId = patch.listId;
   });
   if (label) setUndo(label, () => {
     const b = {};
     op('PATCH', `api/todo/items/${id}`, b, () => {
       Object.assign(it, before);
-      Object.assign(b, { listId: before.listId, text: before.text, tags: before.tags, done: !!before.doneAt });
+      for (const x of kidsBefore) Object.assign(x.k, { listId: x.listId, doneAt: x.doneAt });
+      Object.assign(b, { listId: before.listId, text: before.text, order: before.order, parentId: before.parentId, done: !!before.doneAt });
     });
   });
 }
@@ -135,8 +155,41 @@ function patchItem(id, patch, label, undoPatch) {
 function removeItem(id) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
-  op('DELETE', `api/todo/items/${id}`, null, () => { it.deletedAt = now(); });
-  setUndo('Deleted', () => op('PATCH', `api/todo/items/${id}`, { deleted: false }, () => { it.deletedAt = null; }));
+  const t = now();
+  const kids = T.items.filter((x) => live(x) && x.parentId === id);
+  op('DELETE', `api/todo/items/${id}`, null, () => { it.deletedAt = t; for (const k of kids) k.deletedAt = t; });
+  setUndo('Deleted', () => op('PATCH', `api/todo/items/${id}`, { deleted: false }, () => { it.deletedAt = null; for (const k of kids) k.deletedAt = null; }));
+}
+
+/** Puts an item before or after `target` (an item id), or last in `listId` when there is no target. */
+function dropItem(id, { listId, target, after }) {
+  const it = T.items.find((x) => x.id === id);
+  if (!it) return;
+  const sibs = (it.parentId ? subs(it.parentId) : openItems(listId)).filter((x) => x.id !== id);
+  let at = target ? sibs.findIndex((x) => x.id === target) : sibs.length;
+  if (at < 0) return;
+  if (target && after) at += 1;
+  const order = between(sibs[at - 1] && ord(sibs[at - 1]), sibs[at] && ord(sibs[at]));
+  const patch = {};
+  if (order !== it.order) patch.order = order;
+  if (!it.parentId && listId !== it.listId) patch.listId = listId;
+  if (!Object.keys(patch).length) return;
+  const to = T.lists.find((l) => l.id === listId);
+  patchItem(id, patch, patch.listId ? `Moved to ${to?.name ?? 'list'}` : undefined);
+}
+
+/** Moves a list box next to another; the box lands where the other one was. */
+function dropList(id, targetId) {
+  const l = T.lists.find((x) => x.id === id);
+  if (!l || id === targetId) return;
+  const rest = lists().filter((x) => x.id !== id);
+  const order = lists();
+  const movingDown = order.findIndex((x) => x.id === id) < order.findIndex((x) => x.id === targetId);
+  let at = rest.findIndex((x) => x.id === targetId);
+  if (at < 0) return;
+  if (movingDown) at += 1;
+  const next = between(rest[at - 1] && ord(rest[at - 1]), rest[at] && ord(rest[at]));
+  op('PATCH', `api/todo/lists/${id}`, { order: next }, () => { l.order = next; });
 }
 
 function setUndo(label, fn) {
@@ -151,12 +204,12 @@ export function todoUndo() {
   return !!fn;
 }
 
-function addList(name, kind) {
+function addList(name) {
   name = name.trim();
   if (!name) return;
   if (lists().some((l) => l.name.toLowerCase() === name.toLowerCase())) return T.toast(`There is already a list called "${name}"`, false);
-  const l = { id: uid(), name, kind, order: Math.max(0, ...T.lists.map((x) => x.order)) + 1, updatedAt: now(), rev: 0, deletedAt: null };
-  op('POST', 'api/todo/lists', { id: l.id, name, kind, order: l.order }, () => T.lists.push(l));
+  const l = { id: uid(), name, order: Math.max(0, ...T.lists.map((x) => ord(x))) + 1, updatedAt: now(), rev: 0, deletedAt: null };
+  op('POST', 'api/todo/lists', { id: l.id, name, order: l.order }, () => T.lists.push(l));
 }
 
 function renameList(id, name) {
@@ -178,49 +231,44 @@ function removeList(id) {
 
 /* ---------- rendering ---------- */
 
-function itemRow(i, list, ctx) {
+const CHECK = (i) => (i.doneAt ? `<button class="td-check on" data-undone="${T.esc(i.id)}" aria-label="Mark not done" title="Put back"></button>` : `<button class="td-check" data-done="${T.esc(i.id)}" aria-label="Mark done" title="Done"></button>`);
+
+function rowHtml(i, top) {
   const e = T.esc;
   if (T.edit === i.id) {
-    return `<li class="td-item editing" data-id="${e(i.id)}">
+    return `<div class="td-row editing">
       <input class="field td-edit" data-edit-text value="${e(i.text)}" maxlength="500" aria-label="Item text">
-      ${list.kind === 'ideas' ? `<input class="field td-edit" data-edit-tags value="${e(i.tags.join(', '))}" placeholder="tags, comma separated" aria-label="Tags">` : ''}
       <button class="dd-link" data-save-edit="${e(i.id)}">Save</button>
       <button class="dd-link" data-cancel-edit>Cancel</button>
-    </li>`;
+    </div>`;
   }
-  const others = lists().filter((l) => l.id !== i.listId);
-  const tags = list.kind === 'ideas' && ctx !== 'tag' ? i.tags.map((t) => `<span class="td-tag">${e(t)}</span>`).join('') : '';
-  return `<li class="td-item" draggable="true" data-id="${e(i.id)}">
-    <button class="td-check" data-done="${e(i.id)}" aria-label="Mark done" title="Done"></button>
-    <span class="td-text" data-text="${e(i.id)}" title="Click to edit">${e(i.text)}</span>${tags}
+  const kids = top ? subs(i.id) : [];
+  const count = kids.length ? `<span class="td-subcount" title="Subtasks done">${kids.filter((k) => k.doneAt).length}/${kids.length}</span>` : '';
+  const others = top ? lists().filter((l) => l.id !== i.listId) : [];
+  return `<div class="td-row">
+    ${CHECK(i)}
+    <span class="td-text" data-text="${e(i.id)}" title="Click to edit">${e(i.text)}</span>${count}
+    ${top ? `<button class="td-act" data-addsub="${e(i.id)}" aria-label="Add subtask" title="Add subtask">+</button>
     <select class="td-move" data-move="${e(i.id)}" aria-label="Move to list" title="Move to another list">
       <option value="">⇄</option>${others.map((l) => `<option value="${e(l.id)}">${e(l.name)}</option>`).join('')}
-    </select>
+    </select>` : ''}
     <button class="td-x" data-del="${e(i.id)}" aria-label="Delete" title="Delete">×</button>
-  </li>`;
+  </div>`;
 }
 
-function box(title, rows, tag) {
+function itemRow(i, top = true) {
   const e = T.esc;
-  return `<div class="td-box" ${tag !== undefined ? `data-tagbox="${e(tag)}"` : ''}>
-    <div class="td-box-h"><h3>${e(title)}</h3><span class="meta">${rows.length}</span></div>
-    <ul class="td-items">${rows.join('') || '<li class="td-empty">Nothing here</li>'}</ul>
-  </div>`;
+  const kids = top ? subs(i.id) : [];
+  const adding = top && T.subAdd === i.id;
+  const subList = kids.length || adding
+    ? `<ul class="td-subs">${kids.map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
+    : '';
+  return `<li class="td-item${top ? '' : ' td-sub'}${i.doneAt ? ' is-done' : ''}" draggable="${T.edit === i.id ? 'false' : 'true'}" data-id="${e(i.id)}">${rowHtml(i, top)}${subList}</li>`;
 }
 
 function listBody(list) {
   const items = openItems(list.id);
-  if (list.kind !== 'ideas') return `<ul class="td-items">${items.map((i) => itemRow(i, list)).join('') || '<li class="td-empty">Nothing here yet</li>'}</ul>`;
-  const byTag = new Map();
-  const untagged = [];
-  for (const i of items) {
-    if (!i.tags.length) untagged.push(i);
-    for (const t of i.tags) { if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(i); }
-  }
-  const tags = [...byTag.keys()].sort((a, b) => byTag.get(b).length - byTag.get(a).length || a.localeCompare(b));
-  const boxes = tags.map((t) => box(t, byTag.get(t).map((i) => itemRow(i, list, 'tag')), t));
-  if (untagged.length || !tags.length) boxes.push(box(tags.length ? 'No tag' : 'Ideas', untagged.map((i) => itemRow(i, list)), ''));
-  return `<div class="td-boxes">${boxes.join('')}</div>`;
+  return `<ul class="td-items">${items.map((i) => itemRow(i)).join('') || '<li class="td-empty">Nothing here yet</li>'}</ul>`;
 }
 
 function listHead(list) {
@@ -234,7 +282,7 @@ function listHead(list) {
         <button class="dd-link danger" data-remove-list="${e(list.id)}">Delete</button>
         <button class="dd-link" data-cancel-confirm>Cancel</button></span>`
     : `<button class="dd-link" data-rename="${e(list.id)}">Rename</button><button class="dd-link" data-ask-remove="${e(list.id)}">Delete</button>`;
-  return `<h2>${e(list.name)}</h2><span class="meta">${n}</span><span class="sp"></span>${actions}`;
+  return `<span class="td-grip" title="Drag to rearrange the lists" aria-hidden="true">⋮⋮</span><h2>${e(list.name)}</h2><span class="meta">${n}</span><span class="sp"></span>${actions}`;
 }
 
 /** Each list's panel is built once, so a half-typed add box is never wiped by a refresh. */
@@ -247,101 +295,33 @@ function panelFor(list) {
   el.innerHTML = `<div class="td-head"></div>
     <form class="td-add" autocomplete="off">
       <input class="field td-text-in" name="text" maxlength="500" placeholder="Add to this list" aria-label="Add an item">
-      <div class="td-tagwrap" hidden>
-        <div class="td-tagfield field"><span class="td-chips"></span><input class="td-tag-in" maxlength="30" placeholder="tags" aria-label="Tags" autocomplete="off"></div>
-        <ul class="td-suggest" hidden></ul>
-      </div>
       <button class="iconbtn td-plus" aria-label="Add" title="Add (Enter)" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
     </form>
     <div class="td-body"></div>`;
-  p = { el, head: el.querySelector('.td-head'), body: el.querySelector('.td-body'), sel: 0, sig: '' };
-  wireAdd(list.id, p);
+  p = { el, head: el.querySelector('.td-head'), body: el.querySelector('.td-body'), sig: '' };
+  const form = el.querySelector('.td-add');
+  const text = form.querySelector('.td-text-in');
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    addItem(list.id, text.value);
+    text.value = '';
+    text.focus();
+  });
   T.panels.set(list.id, p);
   return p;
-}
-
-/** The add box: text, then (ideas lists) Tab → tag field → Enter adds a tag → Enter on empty adds the item. */
-function wireAdd(listId, p) {
-  const form = p.el.querySelector('.td-add');
-  const text = form.querySelector('.td-text-in');
-  const tagIn = form.querySelector('.td-tag-in');
-  const chips = form.querySelector('.td-chips');
-  const sug = form.querySelector('.td-suggest');
-  const draft = () => (T.drafts[listId] ||= { tags: [] });
-  const kind = () => T.lists.find((l) => l.id === listId)?.kind;
-
-  const drawChips = () => {
-    chips.innerHTML = draft().tags.map((t) => `<span class="td-tag">${T.esc(t)}</span>`).join('');
-  };
-  const matches = () => {
-    const q = cleanTag(tagIn.value);
-    return allTags().filter((t) => !draft().tags.includes(t) && (!q || t.includes(q))).slice(0, 6);
-  };
-  const drawSuggest = () => {
-    const q = cleanTag(tagIn.value);
-    const m = matches();
-    const rows = m.map((t, i) => `<li class="${i === p.sel ? 'on' : ''}" data-tag="${T.esc(t)}">${T.esc(t)}</li>`);
-    if (q && !m.includes(q) && !draft().tags.includes(q)) rows.push(`<li class="${p.sel === m.length ? 'on' : ''}" data-tag="${T.esc(q)}">New tag: ${T.esc(q)}</li>`);
-    sug.innerHTML = rows.join('');
-    sug.hidden = !rows.length || document.activeElement !== tagIn;
-  };
-  const pickTag = () => {
-    const m = matches();
-    const q = cleanTag(tagIn.value);
-    const choice = p.sel < m.length ? m[p.sel] : q;
-    if (choice && !draft().tags.includes(choice) && draft().tags.length < 5) draft().tags.push(choice);
-    tagIn.value = '';
-    p.sel = 0;
-    drawChips();
-    drawSuggest();
-  };
-  const submit = () => {
-    addItem(listId, text.value, draft().tags);
-    text.value = '';
-    T.drafts[listId] = { tags: [] };
-    drawChips();
-    tagIn.value = '';
-    sug.hidden = true;
-    text.focus();
-  };
-
-  form.addEventListener('submit', (ev) => { ev.preventDefault(); submit(); });
-  tagIn.addEventListener('input', () => { p.sel = 0; drawSuggest(); });
-  tagIn.addEventListener('focus', drawSuggest);
-  tagIn.addEventListener('blur', () => setTimeout(() => { sug.hidden = true; }, 120));
-  tagIn.addEventListener('keydown', (ev) => {
-    const n = sug.children.length;
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      if (tagIn.value.trim()) pickTag(); else submit(); // a second Enter adds the item
-    } else if (ev.key === 'ArrowDown' && n) { ev.preventDefault(); p.sel = (p.sel + 1) % n; drawSuggest(); }
-    else if (ev.key === 'ArrowUp' && n) { ev.preventDefault(); p.sel = (p.sel - 1 + n) % n; drawSuggest(); }
-    else if (ev.key === 'Backspace' && !tagIn.value && draft().tags.length) { draft().tags.pop(); drawChips(); drawSuggest(); }
-    else if (ev.key === 'Escape') { ev.stopPropagation(); tagIn.blur(); text.focus(); }
-  });
-  sug.addEventListener('mousedown', (ev) => {
-    const li = ev.target.closest('[data-tag]');
-    if (!li) return;
-    ev.preventDefault();
-    tagIn.value = li.dataset.tag;
-    p.sel = matches().indexOf(li.dataset.tag);
-    if (p.sel < 0) p.sel = matches().length;
-    pickTag();
-    tagIn.focus();
-  });
-  p.syncKind = () => { form.querySelector('.td-tagwrap').hidden = kind() !== 'ideas'; };
 }
 
 function render() {
   const root = $('todoBody');
   if (!root) return;
+  if (T.drag) { T.dirty = true; return; } // rebuilding the page mid-drag would cancel the drag
+  T.dirty = false;
   const ls = lists();
   const ids = new Set(ls.map((l) => l.id));
-  for (const [id, p] of T.panels) if (!ids.has(id)) { p.el.remove(); T.panels.delete(id); delete T.drafts[id]; }
+  for (const [id, p] of T.panels) if (!ids.has(id)) { p.el.remove(); T.panels.delete(id); }
   const grid = root.querySelector('.td-grid') || root.appendChild(Object.assign(document.createElement('div'), { className: 'td-grid' }));
   ls.forEach((l, idx) => {
     const p = panelFor(l);
-    p.syncKind();
     const head = listHead(l);
     if (p.headHtml !== head) { p.headHtml = head; p.head.className = 'td-head'; p.head.innerHTML = head; if (T.rename === l.id) p.head.querySelector('input')?.select(); }
     const body = listBody(l);
@@ -351,7 +331,7 @@ function render() {
   const done = recentDone().slice(0, RECENT_DONE);
   const dh = done.length
     ? `<div class="card td-done"><div class="td-box-h"><h3>Recently done</h3><span class="meta">kept 30 days</span></div>
-        <ul class="td-items">${done.map((i) => `<li class="td-item done" data-id="${T.esc(i.id)}"><button class="td-check on" data-undone="${T.esc(i.id)}" aria-label="Mark not done" title="Put back"></button><span class="td-text">${T.esc(i.text)}</span></li>`).join('')}</ul></div>`
+        <ul class="td-items">${done.map((i) => `<li class="td-item done" data-id="${T.esc(i.id)}"><div class="td-row">${CHECK(i)}<span class="td-text">${T.esc(i.text)}</span></div></li>`).join('')}</ul></div>`
     : '';
   let dn = root.querySelector('.td-donewrap');
   if (!dn) dn = root.appendChild(Object.assign(document.createElement('div'), { className: 'td-donewrap' }));
@@ -376,7 +356,7 @@ export function initTodo({ api, esc, toast }) {
   $('todoNewForm').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const f = ev.target.elements;
-    addList(f.name.value, f.kind.value);
+    addList(f.name.value);
     f.name.value = '';
     T.newList = false;
     ev.target.hidden = true;
@@ -391,6 +371,7 @@ export function initTodo({ api, esc, toast }) {
     else if (d.undone) patchItem(d.undone, { done: false });
     else if (d.del) removeItem(d.del);
     else if (d.text) { T.edit = d.text; invalidate(); render(); root.querySelector('[data-edit-text]')?.focus(); }
+    else if (d.addsub) { T.subAdd = d.addsub; invalidate(); render(); root.querySelector('.td-subin')?.focus(); }
     else if (d.saveEdit) saveEdit(d.saveEdit);
     else if ('cancelEdit' in d) { T.edit = null; invalidate(); render(); }
     else if (d.rename) { T.rename = d.rename; invalidate(); render(); }
@@ -403,14 +384,22 @@ export function initTodo({ api, esc, toast }) {
     const s = ev.target.closest('[data-move]');
     if (!s || !s.value) return;
     const to = T.lists.find((l) => l.id === s.value);
-    const it = T.items.find((x) => x.id === s.dataset.move);
-    patchItem(s.dataset.move, { listId: s.value, ...(to && to.kind !== 'ideas' && it?.tags.length ? { tags: [] } : {}) }, `Moved to ${to?.name ?? 'list'}`);
+    patchItem(s.dataset.move, { listId: s.value, order: ord(openItems(s.value)[0] ?? { order: 1 }) - 1 }, `Moved to ${to?.name ?? 'list'}`);
   });
   root.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text], [data-edit-tags]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
-    if (ev.key === 'Escape' && ev.target.closest('.editing, .td-rename')) { ev.stopPropagation(); T.edit = null; T.rename = null; invalidate(); render(); }
+    if (ev.key === 'Enter' && ev.target.matches('[data-edit-text]')) { ev.preventDefault(); saveEdit(ev.target.closest('[data-id]').dataset.id); }
+    if (ev.key === 'Escape' && ev.target.closest('.editing, .td-rename, .td-subform')) { ev.stopPropagation(); T.edit = null; T.rename = null; T.subAdd = null; invalidate(); render(); }
   });
   root.addEventListener('submit', (ev) => {
+    const sf = ev.target.closest('[data-subform]');
+    if (sf) { // add a subtask and stay ready for the next one
+      ev.preventDefault();
+      const input = sf.querySelector('input');
+      const parent = T.items.find((x) => x.id === sf.dataset.subform);
+      if (parent && input.value.trim()) addItem(parent.listId, input.value, parent.id);
+      root.querySelector('.td-subin')?.focus();
+      return;
+    }
     const f = ev.target.closest('[data-rename-form]');
     if (!f) return;
     ev.preventDefault();
@@ -419,35 +408,98 @@ export function initTodo({ api, esc, toast }) {
     invalidate();
     render();
   });
+  // Closing the subtask box when focus leaves it (but not just because it was rebuilt after an add).
+  root.addEventListener('focusout', (ev) => {
+    if (!ev.target.matches?.('.td-subin')) return;
+    setTimeout(() => { if (T.subAdd && !document.activeElement?.matches?.('.td-subin')) { T.subAdd = null; invalidate(); render(); } }, 150);
+  });
 
-  // Drag an item onto another list, or (in an ideas list) onto a tag box to give it that tag.
-  let dragId = null;
+  /* Drag and drop. A list box is picked up by the grip on its title; an item by anywhere on its row.
+   * Items go before or after the row they are dropped on, or last when dropped on the box itself.
+   * A subtask can only be reordered among its own parent's subtasks. */
+  const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'dragging'));
+  const stopDrag = () => {
+    T.drag = null;
+    root.querySelectorAll('.td-list[draggable]').forEach((n) => n.removeAttribute('draggable'));
+    marks();
+    if (T.dirty) render();
+  };
+  /** Where a dragged item would land: { panel, li, after } or null if it can't go here. */
+  const itemTarget = (ev) => {
+    const panel = ev.target.closest?.('.td-list');
+    if (!panel) return null;
+    const dragged = T.items.find((x) => x.id === T.drag.id);
+    if (!dragged) return null;
+    if (dragged.parentId) {
+      const li = ev.target.closest('.td-sub');
+      if (!li || li.dataset.id === dragged.id) return null;
+      const sib = T.items.find((x) => x.id === li.dataset.id);
+      if (!sib || sib.parentId !== dragged.parentId) return null;
+      const r = li.getBoundingClientRect();
+      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
+    }
+    const li = ev.target.closest('.td-item:not(.td-sub)');
+    if (li && li.dataset.id !== dragged.id) {
+      const r = li.getBoundingClientRect();
+      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
+    }
+    return li ? null : { panel, li: null, after: true };
+  };
+  root.addEventListener('mousedown', (ev) => {
+    const grip = ev.target.closest?.('.td-grip');
+    if (grip) grip.closest('.td-list').draggable = true;
+  });
+  document.addEventListener('mouseup', () => { if (!T.drag) root.querySelectorAll('.td-list[draggable]').forEach((n) => n.removeAttribute('draggable')); });
   root.addEventListener('dragstart', (ev) => {
-    const li = ev.target.closest?.('.td-item[draggable]');
-    if (!li) return;
-    dragId = li.dataset.id;
+    if (ev.target.classList?.contains('td-list')) {
+      T.drag = { kind: 'list', id: ev.target.dataset.list };
+      ev.target.classList.add('dragging');
+    } else {
+      const li = ev.target.closest?.('.td-item[draggable="true"]');
+      if (!li || li.closest('.td-done')) return;
+      T.drag = { kind: 'item', id: li.dataset.id };
+      li.classList.add('dragging');
+      ev.stopPropagation();
+    }
     ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', dragId);
+    ev.dataTransfer.setData('text/plain', T.drag.id);
   });
-  root.addEventListener('dragover', (ev) => { if (dragId && ev.target.closest('.td-list')) { ev.preventDefault(); ev.target.closest('.td-list').classList.add('drop'); } });
-  root.addEventListener('dragleave', (ev) => ev.target.closest?.('.td-list')?.classList.remove('drop'));
-  root.addEventListener('drop', (ev) => {
-    const panel = ev.target.closest('.td-list');
-    if (!panel || !dragId) return;
+  root.addEventListener('dragover', (ev) => {
+    if (!T.drag) return;
+    markDrop(ev);
+  });
+  function markDrop(ev) {
+    root.querySelectorAll('.drop, .drop-before, .drop-after').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after'));
+    if (T.drag.kind === 'list') {
+      const panel = ev.target.closest?.('.td-list');
+      if (!panel || panel.dataset.list === T.drag.id) return;
+      ev.preventDefault();
+      panel.classList.add('drop');
+      return;
+    }
+    const tg = itemTarget(ev);
+    if (!tg) return;
     ev.preventDefault();
-    panel.classList.remove('drop');
-    const list = T.lists.find((l) => l.id === panel.dataset.list);
-    const it = T.items.find((x) => x.id === dragId);
-    const tagBox = ev.target.closest('[data-tagbox]');
-    dragId = null;
-    if (!list || !it) return;
-    const patch = {};
-    if (list.id !== it.listId) patch.listId = list.id;
-    if (list.kind !== 'ideas') { if (it.tags.length) patch.tags = []; }
-    else if (tagBox && tagBox.dataset.tagbox && !it.tags.includes(tagBox.dataset.tagbox)) patch.tags = [...it.tags, tagBox.dataset.tagbox].slice(0, 5);
-    if (Object.keys(patch).length) patchItem(it.id, patch, `Moved to ${list.name}`);
+    if (tg.li) tg.li.classList.add(tg.after ? 'drop-after' : 'drop-before');
+    else tg.panel.classList.add('drop');
+  }
+  root.addEventListener('drop', (ev) => {
+    const drag = T.drag;
+    if (!drag) return;
+    ev.preventDefault();
+    if (drag.kind === 'list') {
+      const panel = ev.target.closest?.('.td-list');
+      T.drag = null;
+      marks();
+      if (panel) dropList(drag.id, panel.dataset.list);
+      return;
+    }
+    const tg = itemTarget(ev);
+    T.drag = null;
+    marks();
+    if (tg) dropItem(drag.id, { listId: tg.panel.dataset.list, target: tg.li?.dataset.id, after: tg.after });
   });
-  document.addEventListener('dragend', () => { dragId = null; root.querySelectorAll('.drop').forEach((n) => n.classList.remove('drop')); });
+  document.addEventListener('dragend', stopDrag);
 
   window.addEventListener('online', refresh);
   render();
@@ -460,19 +512,12 @@ function invalidate() {
 }
 
 function saveEdit(id) {
-  const li = $('todoBody').querySelector(`.editing[data-id="${CSS.escape(id)}"]`);
+  const li = $('todoBody').querySelector(`.td-item[data-id="${CSS.escape(id)}"] .editing`);
   const text = li?.querySelector('[data-edit-text]').value.trim();
-  const tagsRaw = li?.querySelector('[data-edit-tags]')?.value;
   T.edit = null;
-  const patch = {};
   const it = T.items.find((x) => x.id === id);
-  if (text && it && text !== it.text) patch.text = text;
-  if (tagsRaw !== undefined && it) {
-    const tags = [...new Set(tagsRaw.split(',').map(cleanTag).filter(Boolean))].slice(0, 5);
-    if (tags.join('|') !== it.tags.join('|')) patch.tags = tags;
-  }
   invalidate();
-  if (Object.keys(patch).length) patchItem(id, patch);
+  if (text && it && text !== it.text) patchItem(id, { text });
   else render();
 }
 
@@ -480,7 +525,7 @@ export function showTodo() {
   render();
   refresh();
   clearInterval(T.timer);
-  T.timer = setInterval(() => { if (!document.hidden && !T.edit && !T.rename) refresh(); }, 10_000);
+  T.timer = setInterval(() => { if (!document.hidden && !T.edit && !T.rename && !T.subAdd && !T.drag) refresh(); }, 10_000);
   setTimeout(() => document.querySelector('.td-list .td-text-in')?.focus(), 50);
 }
 
@@ -491,6 +536,6 @@ export function hideTodo() {
 
 /** Escape while the tab is showing. Returns true when it closed something. */
 export function todoKey(e) {
-  if (e.key === 'Escape' && (T.edit || T.rename || T.confirm)) { T.edit = T.rename = T.confirm = null; invalidate(); render(); return true; }
+  if (e.key === 'Escape' && (T.edit || T.rename || T.confirm || T.subAdd)) { T.edit = T.rename = T.confirm = T.subAdd = null; invalidate(); render(); return true; }
   return false;
 }
