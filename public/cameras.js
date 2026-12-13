@@ -802,11 +802,12 @@ export function hideCameras() {
 export function cameraKey(e) {
   const p = C.focus;
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-    if (!p) return false;
+    // Only skip while a video is playing in the panel last touched; otherwise the arrows
+    // switch pages (handled by the caller).
+    if (!p || !isVideo(p) || p.video.paused) return false;
     const dir = e.key === 'ArrowLeft' ? -1 : 1;
     const v = p.video;
-    if (isVideo(p)) v.currentTime = Math.max(0, Math.min(v.duration || Infinity, v.currentTime + dir * (e.shiftKey ? 30 : 10)));
-    else if (p.mode === 'frame') { stopTimelapse(p); showFrame(p, p.pos + dir * (e.shiftKey ? 10 : 1)); }
+    v.currentTime = Math.max(0, Math.min(v.duration || Infinity, v.currentTime + dir * (e.shiftKey ? 30 : 10)));
   } else if (e.key === ' ') { if (p) togglePlay(p); }
   else if (e.key === '[') shiftDay(-1);
   else if (e.key === ']') { if (!$('camNext').disabled) shiftDay(1); }
