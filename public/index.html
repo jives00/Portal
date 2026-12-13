@@ -29,6 +29,7 @@
       <a href="#" data-view="home" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
       <a href="#cameras" data-view="cameras"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg><span>Cameras</span></a>
       <a href="#devdash" data-view="devdash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>DevDash</span></a>
+      <a href="#todo" data-view="todo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4 4 10-10"/></svg><span>ToDo</span></a>
     </nav>
     <button class="iconbtn" id="openSettings" title="Settings  ( , )" aria-label="Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -87,6 +88,20 @@
     <div id="devForm" hidden></div>
     <div id="devBody"></div>
     <div class="dd-logview panel" id="devLogs" hidden aria-label="Container logs"></div>
+  </section>
+
+  <section class="todo" id="todo" hidden aria-label="ToDo">
+    <div class="cam-bar">
+      <span class="cam-status" id="todoMeta"></span>
+      <span class="sp"></span>
+      <form class="td-newform" id="todoNewForm" hidden autocomplete="off">
+        <input class="field" name="name" maxlength="40" placeholder="List name" aria-label="New list name">
+        <select class="field" name="kind" aria-label="List type"><option value="todo">To-do list</option><option value="ideas">Ideas (a box per tag)</option></select>
+        <button class="btn primary">Create</button>
+      </form>
+      <button class="btn" id="todoNewList">New list</button>
+    </div>
+    <div id="todoBody"></div>
   </section>
 
   <footer class="foot">

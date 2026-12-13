@@ -5,6 +5,7 @@
 
 import { cameraKey, cameraSettings, hideCameras, initCameras, showCameras } from './cameras.js';
 import { devdashKey, hideDevdash, initDevdash, showDevdash } from './devdash.js';
+import { hideTodo, initTodo, showTodo, todoKey, todoUndo } from './todo.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -78,6 +79,7 @@ function change(msg, fn, after) {
   persist(S, prev).then(() => after?.());
 }
 $('toastUndo').onclick = () => {
+  if (view === 'todo') { todoUndo(); $('toast').hidden = true; return; }
   if (!undoSnap) return;
   const prev = S;
   S = undoSnap;
@@ -743,6 +745,7 @@ document.addEventListener('keydown', (e) => {
     if ($('drawer').classList.contains('open')) return closeSettings();
     if (view === 'cameras') { cameraKey(e); return; }
     if (view === 'devdash' && devdashKey(e)) return;
+    if (view === 'todo' && todoKey(e)) return;
     if (filterText) { filterText = ''; renderDock(); }
     return;
   }
@@ -756,6 +759,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === ',') { e.preventDefault(); openSettings(); }
     return;
   }
+  if (view === 'todo') return; // no shortcuts on ToDo
   if (view === 'devdash') {
     if (devdashKey(e)) return;
     if (e.key === '?') { e.preventDefault(); $('keys').hidden = false; }
@@ -777,7 +781,7 @@ $('keys').onclick = () => ($('keys').hidden = true);
 /* ================= pages ================= */
 // Home, Cameras and DevDash, picked by the URL hash so each can be bookmarked (#cameras, #devdash).
 let view = 'home';
-const VIEWS = { cameras: 'Cameras', devdash: 'DevDash' };
+const VIEWS = { cameras: 'Cameras', devdash: 'DevDash', todo: 'ToDo' };
 const viewFromHash = () => { const v = location.hash.slice(1); return VIEWS[v] ? v : 'home'; };
 function setView(next) {
   document.body.dataset.view = next;
@@ -786,19 +790,23 @@ function setView(next) {
   view = next;
   $('cams').hidden = next !== 'cameras';
   $('dev').hidden = next !== 'devdash';
+  $('todo').hidden = next !== 'todo';
   for (const a of $('views').querySelectorAll('[data-view]')) {
     if (a.dataset.view === next) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   document.title = VIEWS[next] ? `${VIEWS[next]} · Portal` : 'Portal';
   if (prev === 'cameras') hideCameras();
   if (prev === 'devdash') hideDevdash();
+  if (prev === 'todo') hideTodo();
   if (next === 'cameras') showCameras();
   else if (next === 'devdash') showDevdash();
+  else if (next === 'todo') showTodo();
   else renderAll();
 }
 window.addEventListener('hashchange', () => setView(viewFromHash()));
 initCameras({ api, esc, toast });
 initDevdash({ api, esc, toast });
+initTodo({ api, esc, toast });
 
 /* ================= boot ================= */
 function renderAll() {
