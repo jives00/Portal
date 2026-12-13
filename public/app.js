@@ -739,7 +739,7 @@ function setFocus(on) {
 
 /* ================= keyboard ================= */
 document.addEventListener('keydown', (e) => {
-  const typing = e.target.matches('input, textarea, select');
+  const typing = e.target.matches('input, textarea, select') || e.target.isContentEditable;
   if (e.key === 'Escape') {
     if (!$('keys').hidden) { $('keys').hidden = true; return; }
     if ($('drawer').classList.contains('open')) return closeSettings();
@@ -755,11 +755,13 @@ document.addEventListener('keydown', (e) => {
   if (view === 'cameras') {
     // Handled here so the keys work whatever has focus, including the video's own controls.
     if (cameraKey(e)) return;
+    if (arrowNav(e)) return;
     if (e.key === '?') { e.preventDefault(); $('keys').hidden = false; }
     if (e.key === ',') { e.preventDefault(); openSettings(); }
     return;
   }
-  if (view === 'todo') return; // no shortcuts on ToDo
+  if (arrowNav(e)) return;
+  if (view === 'todo') return; // no other shortcuts on ToDo
   if (view === 'devdash') {
     if (devdashKey(e)) return;
     if (e.key === '?') { e.preventDefault(); $('keys').hidden = false; }
@@ -777,6 +779,21 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ',') { e.preventDefault(); openSettings(); }
 });
 $('keys').onclick = () => ($('keys').hidden = true);
+
+/** Left / right arrows step to the previous / next page, in the order of the top bar, wrapping at
+ * the ends. Only reached when the key isn't typing and the view didn't claim it first (Cameras
+ * keeps the arrows for stepping stills / skipping video once you've touched a camera). */
+function arrowNav(e) {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return false;
+  if (e.shiftKey) return false;
+  const order = [...$('views').querySelectorAll('[data-view]')].map((a) => a.dataset.view);
+  const i = order.indexOf(view);
+  if (i < 0) return false;
+  const next = order[(i + (e.key === 'ArrowLeft' ? -1 : 1) + order.length) % order.length];
+  e.preventDefault();
+  location.hash = next === 'home' ? '' : next;
+  return true;
+}
 
 /* ================= pages ================= */
 // Home, Cameras and DevDash, picked by the URL hash so each can be bookmarked (#cameras, #devdash).
