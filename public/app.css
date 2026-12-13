@@ -502,7 +502,7 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .td-add .td-text-in { flex: 1 1 0; min-width: 0; }
 .td-list .field { font-size: 15px; }
 .td-list .td-due-in, .td-edit-due { flex: none; width: 128px; padding: 0 6px; font-size: 13px; color-scheme: dark; }
-.td-due { flex: none; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.td-due { flex: none; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
 .td-due.over { color: #ffb4ab; }
 .td-item.is-done > .td-row .td-due { text-decoration: line-through; }
 .td-ib { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; background: none; border: 0; color: var(--ink-3); cursor: pointer; }
