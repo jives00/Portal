@@ -161,21 +161,37 @@ function removeItem(id) {
   setUndo('Deleted', () => op('PATCH', `api/todo/items/${id}`, { deleted: false }, () => { it.deletedAt = null; for (const k of kids) k.deletedAt = null; }));
 }
 
-/** Puts an item before or after `target` (an item id), or last in `listId` when there is no target. */
-function dropItem(id, { listId, target, after }) {
+/**
+ * Moves a dragged item. `nestUnder` makes it a subtask of that item (last in its subtasks).
+ * Otherwise it goes before or after `target` (an item id), or last when there is no target:
+ * among a parent's subtasks if both are subtasks of one parent, else among a list's top-level items
+ * (a subtask dropped there becomes a top-level item again).
+ */
+function dropItem(id, { listId, target, after, nestUnder }) {
   const it = T.items.find((x) => x.id === id);
   if (!it) return;
-  const sibs = (it.parentId ? subs(it.parentId) : openItems(listId)).filter((x) => x.id !== id);
+  if (nestUnder) {
+    const parent = T.items.find((x) => x.id === nestUnder);
+    if (!parent || parent.parentId || parent.id === id || it.parentId === parent.id || subs(id).length) return;
+    const sibs = subs(parent.id);
+    const order = sibs.length ? ord(sibs[sibs.length - 1]) + 1 : 0;
+    patchItem(id, { parentId: parent.id, listId: parent.listId, order }, `Made a subtask of ${parent.text.length > 24 ? parent.text.slice(0, 24) + '…' : parent.text}`);
+    return;
+  }
+  const t = target && T.items.find((x) => x.id === target);
+  const among = it.parentId && t && t.parentId === it.parentId;
+  const sibs = (among ? subs(it.parentId) : openItems(listId)).filter((x) => x.id !== id);
   let at = target ? sibs.findIndex((x) => x.id === target) : sibs.length;
   if (at < 0) return;
   if (target && after) at += 1;
   const order = between(sibs[at - 1] && ord(sibs[at - 1]), sibs[at] && ord(sibs[at]));
   const patch = {};
   if (order !== it.order) patch.order = order;
-  if (!it.parentId && listId !== it.listId) patch.listId = listId;
+  if (it.parentId && !among) { patch.parentId = null; patch.listId = listId; }
+  else if (!it.parentId && listId !== it.listId) patch.listId = listId;
   if (!Object.keys(patch).length) return;
   const to = T.lists.find((l) => l.id === listId);
-  patchItem(id, patch, patch.listId ? `Moved to ${to?.name ?? 'list'}` : undefined);
+  patchItem(id, patch, patch.listId || 'parentId' in patch ? (patch.parentId === null ? 'Made a top-level item' : `Moved to ${to?.name ?? 'list'}`) : undefined);
 }
 
 /** Moves a list box next to another; the box lands where the other one was. */
@@ -429,35 +445,45 @@ export function initTodo({ api, esc, toast }) {
   });
 
   /* Drag and drop. A list box is picked up by the grip on its title; an item by anywhere on its row.
-   * Items go before or after the row they are dropped on, or last when dropped on the box itself.
-   * A subtask can only be reordered among its own parent's subtasks. */
-  const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'dragging'));
+   * Items go before or after the row they are dropped on, or last when dropped on the box itself;
+   * dropped on the middle of a row, an item becomes a subtask of it (one level deep). */
+  const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest', 'dragging'));
   const stopDrag = () => {
     T.drag = null;
     root.querySelectorAll('.td-list[draggable]').forEach((n) => n.removeAttribute('draggable'));
     marks();
     if (T.dirty) render();
   };
-  /** Where a dragged item would land: { panel, li, after } or null if it can't go here. */
+  /**
+   * Where a dragged item would land, from the pointer: { panel, li, after, nest } or null.
+   * On a top-level row the middle half nests the item under it (when it has no subtasks of its own),
+   * and the top and bottom quarters put it before or after. Over a row's subtasks it nests too.
+   */
   const itemTarget = (ev) => {
     const panel = ev.target.closest?.('.td-list');
     if (!panel) return null;
     const dragged = T.items.find((x) => x.id === T.drag.id);
     if (!dragged) return null;
-    if (dragged.parentId) {
-      const li = ev.target.closest('.td-sub');
-      if (!li || li.dataset.id === dragged.id) return null;
-      const sib = T.items.find((x) => x.id === li.dataset.id);
-      if (!sib || sib.parentId !== dragged.parentId) return null;
-      const r = li.getBoundingClientRect();
-      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
+    const canNest = !subs(dragged.id).length;
+    const subLi = ev.target.closest('.td-sub');
+    if (dragged.parentId && subLi && subLi.dataset.id !== dragged.id) {
+      const sib = T.items.find((x) => x.id === subLi.dataset.id);
+      if (sib && sib.parentId === dragged.parentId) {
+        const r = subLi.getBoundingClientRect();
+        return { panel, li: subLi, after: ev.clientY > r.top + r.height / 2 };
+      }
     }
     const li = ev.target.closest('.td-item:not(.td-sub)');
-    if (li && li.dataset.id !== dragged.id) {
-      const r = li.getBoundingClientRect();
-      return { panel, li, after: ev.clientY > r.top + r.height / 2 };
-    }
-    return li ? null : { panel, li: null, after: true };
+    if (!li) return dragged.parentId ? null : { panel, li: null, after: true };
+    if (li.dataset.id === dragged.id) return null;
+    const row = li.querySelector(':scope > .td-row') || li;
+    const r = row.getBoundingClientRect();
+    if (!canNest) return { panel, li, after: ev.clientY > li.getBoundingClientRect().top + li.getBoundingClientRect().height / 2 };
+    const f = (ev.clientY - r.top) / r.height;
+    if (f < 0.25) return { panel, li, after: false };
+    if (f > 1 && !dragged.parentId) return { panel, li, nest: true }; // over its subtasks
+    if (f > 0.75 && f <= 1) return { panel, li, after: true };
+    return li.dataset.id === dragged.parentId ? null : { panel, li, nest: true };
   };
   root.addEventListener('mousedown', (ev) => {
     const grip = ev.target.closest?.('.td-grip');
@@ -483,7 +509,7 @@ export function initTodo({ api, esc, toast }) {
     markDrop(ev);
   });
   function markDrop(ev) {
-    root.querySelectorAll('.drop, .drop-before, .drop-after').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after'));
+    root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest'));
     if (T.drag.kind === 'list') {
       const panel = ev.target.closest?.('.td-list');
       if (!panel || panel.dataset.list === T.drag.id) return;
@@ -494,7 +520,7 @@ export function initTodo({ api, esc, toast }) {
     const tg = itemTarget(ev);
     if (!tg) return;
     ev.preventDefault();
-    if (tg.li) tg.li.classList.add(tg.after ? 'drop-after' : 'drop-before');
+    if (tg.li) tg.li.classList.add(tg.nest ? 'drop-nest' : tg.after ? 'drop-after' : 'drop-before');
     else tg.panel.classList.add('drop');
   }
   root.addEventListener('drop', (ev) => {
@@ -511,7 +537,7 @@ export function initTodo({ api, esc, toast }) {
     const tg = itemTarget(ev);
     T.drag = null;
     marks();
-    if (tg) dropItem(drag.id, { listId: tg.panel.dataset.list, target: tg.li?.dataset.id, after: tg.after });
+    if (tg) dropItem(drag.id, { listId: tg.panel.dataset.list, target: tg.nest ? undefined : tg.li?.dataset.id, after: tg.after, nestUnder: tg.nest ? tg.li.dataset.id : undefined });
   });
   document.addEventListener('dragend', stopDrag);
 
