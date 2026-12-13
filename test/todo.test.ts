@@ -92,6 +92,19 @@ describe('TodoStore', () => {
     expect(() => s.addItem({ text: 'x', dueDate: '2026-13-45' })).toThrow();
   });
 
+  it('places lists in columns, new ones under the shortest, and lets them move', () => {
+    const s = mk();
+    const cols = () => s.get().lists.map((l) => l.column);
+    const a = s.addList({ name: 'A' });
+    const b = s.addList({ name: 'B' });
+    const c = s.addList({ name: 'C' });
+    expect(cols()).toEqual([0, 1, 2, 0]); // ToDo, A, B, C: filled in turn
+    expect(s.patchList(c.id, { column: 2, order: 5 })).toMatchObject({ column: 2, order: 5 });
+    expect(() => s.patchList(a.id, { column: 3 })).toThrow();
+    expect(() => s.addList({ name: 'D', column: -1 })).toThrow();
+    expect(b.column).toBe(2);
+  });
+
   it('reorders items and lists by order', () => {
     const s = mk();
     const a = s.addItem({ text: 'a' });
@@ -161,6 +174,7 @@ describe('TodoStore', () => {
     expect(lists.map((l) => l.name)).toEqual(['ToDo', 'Ideas']);
     expect(items.sort((x, y) => x.order - y.order).map((i) => i.text)).toEqual(['newer', 'older']);
     expect(items.every((i) => !('tags' in i) && i.rev > 5)).toBe(true);
+    expect(lists.map((l) => l.column)).toEqual([0, 1]); // old lists deal out across the columns
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'todo.json'), 'utf8')).items[0]).not.toHaveProperty('tags');
     expect(mk().get().rev).toBe(s.get().rev); // migrating twice changes nothing
   });

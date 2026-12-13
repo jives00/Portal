@@ -9,12 +9,14 @@ import { z } from 'zod';
  * an Android app later) can ask for "everything since rev N" and keep a local copy in step.
  * Ids are made by the client, so an offline client can create items and replay them later; a
  * create with an id that exists is an update, which makes replays safe.
- * Order is a number on every list and item (lower comes first); a client reorders by sending a value
+ * Lists sit in columns (`column`), and order is a number on every list and item (lower comes first); a client reorders by sending a value
  * between its new neighbours, so one move is one small change. An item may have a `parentId`, making
  * it a subtask of a top-level item in the same list (one level deep only).
  */
 
 export const MAIN_ID = 'main';
+/** The web page lays lists out in this many columns; a list's `column` is 0 to COLUMNS - 1. */
+export const COLUMNS = 3;
 const DONE_KEEP_MS = 30 * 24 * 3600e3;
 const TOMBSTONE_KEEP_MS = 60 * 24 * 3600e3;
 
@@ -26,6 +28,8 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD'
 export const ListSchema = z.object({
   id,
   name: z.string().trim().min(1, 'name is required').max(40),
+  /** Which column the list sits in; `order` ranks lists within a column. */
+  column: z.number().int().min(0).max(COLUMNS - 1).default(0),
   order: z.number().default(0),
   updatedAt: stamp,
   rev: z.number().int(),
@@ -53,7 +57,8 @@ const FileSchema = z.object({ rev: z.number().int(), lists: z.array(ListSchema),
 type FileData = z.infer<typeof FileSchema>;
 
 /** What a client may send for a list or an item. */
-const ListInput = z.object({ id: id.optional(), name: z.string(), order: z.number().optional() });
+const column = z.number().int().min(0).max(COLUMNS - 1);
+const ListInput = z.object({ id: id.optional(), name: z.string(), column: column.optional(), order: z.number().optional() });
 const ItemInput = z.object({
   id: id.optional(),
   listId: id.optional(),
@@ -75,7 +80,7 @@ const ItemPatch = z.object({
   /** `false` brings back an item deleted a moment ago (undo). */
   deleted: z.literal(false).optional(),
 });
-const ListPatch = z.object({ name: z.string().optional(), order: z.number().optional() });
+const ListPatch = z.object({ name: z.string().optional(), column: column.optional(), order: z.number().optional() });
 
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -105,10 +110,14 @@ export class TodoStore {
     if (live.some((l) => l.id !== input.id && l.name.toLowerCase() === name.toLowerCase())) {
       throw httpError(409, `There is already a list called "${name}"`);
     }
+    // A new list goes under the shortest column, at its bottom.
+    const counts = Array.from({ length: COLUMNS }, (_, c) => live.filter((l) => l.column === c).length);
+    const col = input.column ?? existing?.column ?? counts.indexOf(Math.min(...counts));
     const next = ListSchema.parse({
       id: input.id ?? newId(),
       name,
-      order: input.order ?? existing?.order ?? Math.max(0, ...live.map((l) => l.order)) + 1,
+      column: col,
+      order: input.order ?? existing?.order ?? Math.max(0, ...live.filter((l) => l.column === col).map((l) => l.order)) + 1,
       updatedAt: this.stamp(),
       rev: this.data.rev + 1,
       deletedAt: null,
@@ -125,7 +134,7 @@ export class TodoStore {
     if (this.data.lists.some((l) => !l.deletedAt && l.id !== listId && l.name.toLowerCase() === name.toLowerCase())) {
       throw httpError(409, `There is already a list called "${name}"`);
     }
-    const next = ListSchema.parse({ ...cur, name, order: patch.order ?? cur.order, updatedAt: this.stamp(), rev: this.data.rev + 1 });
+    const next = ListSchema.parse({ ...cur, name, column: patch.column ?? cur.column, order: patch.order ?? cur.order, updatedAt: this.stamp(), rev: this.data.rev + 1 });
     this.put(this.data.lists, next);
     this.commit(next.rev);
     return next;
@@ -302,7 +311,7 @@ export class TodoStore {
     let changed = false;
     if (!this.data.lists.some((l) => l.id === MAIN_ID && !l.deletedAt)) {
       this.data.rev += 1;
-      this.put(this.data.lists, { id: MAIN_ID, name: 'ToDo', order: 0, updatedAt: at, rev: this.data.rev, deletedAt: null });
+      this.put(this.data.lists, { id: MAIN_ID, name: 'ToDo', column: 0, order: 0, updatedAt: at, rev: this.data.rev, deletedAt: null });
       changed = true;
     }
     if (changed) this.write();
@@ -315,15 +324,24 @@ export class TodoStore {
    * copy is replaced on its next pull.
    */
   private migrate(raw: unknown, data: FileData): FileData {
-    const rawItems = (raw as { items?: { id?: string; order?: unknown }[] }).items ?? [];
-    const unordered = new Set(rawItems.filter((i) => typeof i.order !== 'number').map((i) => i.id));
-    if (!unordered.size) return data;
+    const r = raw as { items?: { id?: string; order?: unknown }[]; lists?: { id?: string; column?: unknown }[] };
+    const unordered = new Set((r.items ?? []).filter((i) => typeof i.order !== 'number').map((i) => i.id));
+    const unplaced = new Set((r.lists ?? []).filter((l) => typeof l.column !== 'number').map((l) => l.id));
+    if (!unordered.size && !unplaced.size) return data;
     const rev = data.rev + 1;
-    const byList = new Map<string, TodoItem[]>();
-    for (const i of data.items) byList.set(i.listId, [...(byList.get(i.listId) ?? []), i]);
-    for (const items of byList.values()) {
-      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
-      items.forEach((i, n) => { if (unordered.has(i.id)) Object.assign(i, { order: n, rev }); });
+    if (unordered.size) {
+      const byList = new Map<string, TodoItem[]>();
+      for (const i of data.items) byList.set(i.listId, [...(byList.get(i.listId) ?? []), i]);
+      for (const items of byList.values()) {
+        items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+        items.forEach((i, n) => { if (unordered.has(i.id)) Object.assign(i, { order: n, rev }); });
+      }
+    }
+    if (unplaced.size) {
+      // Lists used to wrap across a grid; deal them into the columns the same way, row by row.
+      [...data.lists].filter((l) => !l.deletedAt).sort((a, b) => a.order - b.order).forEach((l, n) => {
+        if (unplaced.has(l.id)) Object.assign(l, { column: n % COLUMNS, rev });
+      });
     }
     const out = { ...data, rev };
     this.data = out;

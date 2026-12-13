@@ -484,7 +484,12 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .todo .card { animation: none; }
 .td-newform { display: flex; gap: 8px; align-items: center; }
 .td-newform .field { height: 34px; flex: none; width: 190px; color-scheme: dark; }
-.td-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(300px, calc((100% - 2 * 14px) / 3)), 1fr)); gap: 14px; align-items: start; }
+.td-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.td-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 40px; border-radius: 14px; }
+.listdrag .td-col { outline: 1px dashed var(--line); min-height: 90px; }
+.td-col.drop { outline: 2px solid var(--accent); }
+.td-list.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.td-list.drop-after { box-shadow: 0 3px 0 0 var(--accent); }
 .td-list { gap: 10px; transition: border-color .15s; }
 .td-list.drop { border-color: var(--accent); }
 .td-head, .td-box-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -497,7 +502,7 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .td-add .td-text-in { flex: 1 1 0; min-width: 0; }
 .td-list .field { font-size: 15px; }
 .td-list .td-due-in, .td-edit-due { flex: none; width: 128px; padding: 0 6px; font-size: 13px; color-scheme: dark; }
-.td-due { flex: none; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.td-due { flex: none; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
 .td-due.over { color: #ffb4ab; }
 .td-item.is-done > .td-row .td-due { text-decoration: line-through; }
 .td-ib { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; background: none; border: 0; color: var(--ink-3); cursor: pointer; }
@@ -541,7 +546,8 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 @media (hover: none) { .td-move, .td-x, .td-act { opacity: 1; } }
 @media (max-width: 700px) {
   .todo { margin-top: 0; }
-  .td-grid { grid-template-columns: minmax(0, 1fr); }
+  .td-grid { display: flex; flex-direction: column; }
+  .td-col { display: contents; }
   .td-newform { flex-wrap: wrap; width: 100%; }
   .td-newform .field { flex: 1; width: auto; }
 }
