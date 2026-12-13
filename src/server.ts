@@ -10,6 +10,7 @@ import { getQuote, getQuotes, resolveSymbol } from './quotes';
 import { LEAGUES, League, SettingsStore } from './settings';
 import { getScores, getTeams } from './sports';
 import { linkStatuses } from './status';
+import { todo } from './todo';
 
 const PORT = Number(process.env.PORT ?? 3012);
 const DATA_DIR = path.resolve(process.env.DATA_DIR ?? 'data');
@@ -75,6 +76,8 @@ devdash(app, {
   backupStatusFile: process.env.BACKUP_STATUS_FILE ?? '/backups/backup_status.json',
   log,
 });
+
+todo(app, { dataDir: DATA_DIR, log });
 
 async function shutdown() {
   await cams.shutdown();
