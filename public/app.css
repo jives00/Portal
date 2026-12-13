@@ -484,7 +484,12 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .todo .card { animation: none; }
 .td-newform { display: flex; gap: 8px; align-items: center; }
 .td-newform .field { height: 34px; flex: none; width: 190px; color-scheme: dark; }
-.td-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(300px, calc((100% - 2 * 14px) / 3)), 1fr)); gap: 14px; align-items: start; }
+.td-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.td-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 40px; border-radius: 14px; }
+.listdrag .td-col { outline: 1px dashed var(--line); min-height: 90px; }
+.td-col.drop { outline: 2px solid var(--accent); }
+.td-list.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.td-list.drop-after { box-shadow: 0 3px 0 0 var(--accent); }
 .td-list { gap: 10px; transition: border-color .15s; }
 .td-list.drop { border-color: var(--accent); }
 .td-head, .td-box-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -541,7 +546,8 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 @media (hover: none) { .td-move, .td-x, .td-act { opacity: 1; } }
 @media (max-width: 700px) {
   .todo { margin-top: 0; }
-  .td-grid { grid-template-columns: minmax(0, 1fr); }
+  .td-grid { display: flex; flex-direction: column; }
+  .td-col { display: contents; }
   .td-newform { flex-wrap: wrap; width: 100%; }
   .td-newform .field { flex: 1; width: auto; }
 }

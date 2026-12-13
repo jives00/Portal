@@ -9,6 +9,7 @@
 const KEY = 'portal-todo-v1';
 const MAIN = 'main';
 const RECENT_DONE = 8;
+const COLS = 3; // list boxes sit in this many columns, stacked within each
 
 const T = {
   api: null, esc: null, toast: null, timer: null,
@@ -47,6 +48,9 @@ const isNetwork = (err) => err instanceof TypeError;
 const ord = (x) => x.order ?? 0;
 const byOrder = (a, b) => ord(a) - ord(b) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
 const lists = () => T.lists.filter(live).sort((a, b) => ord(a) - ord(b) || a.name.localeCompare(b.name));
+/** The column a list sits in (a cached list from before columns existed is dealt out by position). */
+const colOf = (l) => (Number.isInteger(l.column) ? l.column : lists().indexOf(l) % COLS);
+const listsIn = (c) => lists().filter((l) => colOf(l) === c).sort((a, b) => ord(a) - ord(b) || a.name.localeCompare(b.name));
 /** Open top-level items of a list, in the order shown. */
 const openItems = (listId) => T.items.filter((i) => live(i) && !i.parentId && !i.doneAt && i.listId === listId).sort(byOrder);
 /** Subtasks of an item, done ones included. */
@@ -200,18 +204,17 @@ function dropItem(id, { listId, target, after, nestUnder }) {
   patchItem(id, patch, patch.listId || 'parentId' in patch ? (patch.parentId === null ? 'Made a top-level item' : `Moved to ${to?.name ?? 'list'}`) : undefined);
 }
 
-/** Moves a list box next to another; the box lands where the other one was. */
-function dropList(id, targetId) {
+/** Moves a list box into `column`, before or after `target` (a list id), or to the bottom without one. */
+function dropList(id, { column, target, after }) {
   const l = T.lists.find((x) => x.id === id);
-  if (!l || id === targetId) return;
-  const rest = lists().filter((x) => x.id !== id);
-  const order = lists();
-  const movingDown = order.findIndex((x) => x.id === id) < order.findIndex((x) => x.id === targetId);
-  let at = rest.findIndex((x) => x.id === targetId);
+  if (!l || id === target) return;
+  const rest = listsIn(column).filter((x) => x.id !== id);
+  let at = target ? rest.findIndex((x) => x.id === target) : rest.length;
   if (at < 0) return;
-  if (movingDown) at += 1;
+  if (target && after) at += 1;
   const next = between(rest[at - 1] && ord(rest[at - 1]), rest[at] && ord(rest[at]));
-  op('PATCH', `api/todo/lists/${id}`, { order: next }, () => { l.order = next; });
+  if (column === colOf(l) && next === ord(l)) return;
+  op('PATCH', `api/todo/lists/${id}`, { column, order: next }, () => { l.column = column; l.order = next; });
 }
 
 function setUndo(label, fn) {
@@ -230,8 +233,10 @@ function addList(name) {
   name = name.trim();
   if (!name) return;
   if (lists().some((l) => l.name.toLowerCase() === name.toLowerCase())) return T.toast(`There is already a list called "${name}"`, false);
-  const l = { id: uid(), name, order: Math.max(0, ...T.lists.map((x) => ord(x))) + 1, updatedAt: now(), rev: 0, deletedAt: null };
-  op('POST', 'api/todo/lists', { id: l.id, name, order: l.order }, () => T.lists.push(l));
+  const sizes = Array.from({ length: COLS }, (_, c) => listsIn(c).length);
+  const column = sizes.indexOf(Math.min(...sizes));
+  const l = { id: uid(), name, column, order: Math.max(0, ...listsIn(column).map((x) => ord(x))) + 1, updatedAt: now(), rev: 0, deletedAt: null };
+  op('POST', 'api/todo/lists', { id: l.id, name, column, order: l.order }, () => T.lists.push(l));
 }
 
 function renameList(id, name) {
@@ -357,13 +362,18 @@ function render() {
   const ids = new Set(ls.map((l) => l.id));
   for (const [id, p] of T.panels) if (!ids.has(id)) { p.el.remove(); T.panels.delete(id); }
   const grid = root.querySelector('.td-grid') || root.appendChild(Object.assign(document.createElement('div'), { className: 'td-grid' }));
-  ls.forEach((l, idx) => {
+  while (grid.children.length < COLS) grid.appendChild(Object.assign(document.createElement('div'), { className: 'td-col' })).dataset.col = grid.children.length - 1;
+  const place = new Map(); // list id -> [column, index in it]
+  for (let c = 0; c < COLS; c++) listsIn(c).forEach((l, n) => place.set(l.id, [c, n]));
+  ls.forEach((l) => {
     const p = panelFor(l);
     const head = listHead(l);
     if (p.headHtml !== head) { p.headHtml = head; p.head.className = 'td-head'; p.head.innerHTML = head; if (T.rename === l.id) p.head.querySelector('input')?.select(); }
     const body = listBody(l);
     if (p.bodyHtml !== body) { p.bodyHtml = body; p.body.innerHTML = body; }
-    if (grid.children[idx] !== p.el) grid.insertBefore(p.el, grid.children[idx] || null);
+    const [c, n] = place.get(l.id);
+    const col = grid.children[c];
+    if (col.children[n] !== p.el) col.insertBefore(p.el, col.children[n] || null);
   });
   const done = recentDone().slice(0, RECENT_DONE);
   const dh = done.length
@@ -458,6 +468,7 @@ export function initTodo({ api, esc, toast }) {
   const marks = () => root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest, .dragging').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest', 'dragging'));
   const stopDrag = () => {
     T.drag = null;
+    root.classList.remove('listdrag');
     root.querySelectorAll('.td-list[draggable]').forEach((n) => n.removeAttribute('draggable'));
     marks();
     if (T.dirty) render();
@@ -493,6 +504,16 @@ export function initTodo({ api, esc, toast }) {
     if (f > 0.75 && f <= 1) return { panel, li, after: true };
     return li.dataset.id === dragged.parentId ? null : { panel, li, nest: true };
   };
+  /** Where a dragged list box would land: a column, and before or after a box in it (or at its bottom). */
+  const listTarget = (ev) => {
+    const col = ev.target.closest?.('.td-col');
+    if (!col) return null;
+    const panel = ev.target.closest('.td-list');
+    if (!panel) return { col };
+    if (panel.dataset.list === T.drag.id) return null;
+    const r = panel.getBoundingClientRect();
+    return { col, panel, after: ev.clientY > r.top + r.height / 2 };
+  };
   root.addEventListener('mousedown', (ev) => {
     const grip = ev.target.closest?.('.td-grip');
     if (grip) grip.closest('.td-list').draggable = true;
@@ -502,6 +523,7 @@ export function initTodo({ api, esc, toast }) {
     if (ev.target.classList?.contains('td-list')) {
       T.drag = { kind: 'list', id: ev.target.dataset.list };
       ev.target.classList.add('dragging');
+      root.classList.add('listdrag');
     } else {
       const li = ev.target.closest?.('.td-item[draggable="true"]');
       if (!li || li.closest('.td-done')) return;
@@ -519,10 +541,11 @@ export function initTodo({ api, esc, toast }) {
   function markDrop(ev) {
     root.querySelectorAll('.drop, .drop-before, .drop-after, .drop-nest').forEach((n) => n.classList.remove('drop', 'drop-before', 'drop-after', 'drop-nest'));
     if (T.drag.kind === 'list') {
-      const panel = ev.target.closest?.('.td-list');
-      if (!panel || panel.dataset.list === T.drag.id) return;
+      const tg = listTarget(ev);
+      if (!tg) return;
       ev.preventDefault();
-      panel.classList.add('drop');
+      if (tg.panel) tg.panel.classList.add(tg.after ? 'drop-after' : 'drop-before');
+      else tg.col.classList.add('drop');
       return;
     }
     const tg = itemTarget(ev);
@@ -536,10 +559,10 @@ export function initTodo({ api, esc, toast }) {
     if (!drag) return;
     ev.preventDefault();
     if (drag.kind === 'list') {
-      const panel = ev.target.closest?.('.td-list');
+      const tg = listTarget(ev);
       T.drag = null;
       marks();
-      if (panel) dropList(drag.id, panel.dataset.list);
+      if (tg) dropList(drag.id, { column: Number(tg.col.dataset.col), target: tg.panel?.dataset.list, after: tg.after });
       return;
     }
     const tg = itemTarget(ev);
