@@ -5,10 +5,10 @@ import { TodoStore } from './store';
 /**
  * The ToDo tab. Routes under `/api/todo`:
  *   GET    /api/todo?since=<rev>    lists + items (changed since `rev`, tombstones included)
- *   GET    /api/todo/tags           tags in use, with counts
  *   POST   /api/todo/lists          PATCH|DELETE /api/todo/lists/:id
  *   POST   /api/todo/items          PATCH|DELETE /api/todo/items/:id
- * The web page and a later Android app use the same routes.
+ * Items carry `order` and an optional `parentId` (subtasks); lists carry `order`. PATCH either with a
+ * new `order` to move it. The web page and a later Android app use the same routes.
  */
 export interface TodoOptions {
   dataDir: string;
@@ -35,7 +35,6 @@ export function todo(app: FastifyInstance, opts: TodoOptions) {
     if (since !== undefined && !Number.isInteger(since)) return reply.status(400).send({ error: 'since must be a whole number' });
     return store.get(since);
   });
-  app.get('/api/todo/tags', async () => ({ tags: store.tags() }));
 
   app.post('/api/todo/lists', async (req) => store.addList(req.body));
   app.patch<{ Params: { id: string } }>('/api/todo/lists/:id', async (req) => store.patchList(req.params.id, req.body));

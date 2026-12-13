@@ -9,28 +9,21 @@ import { z } from 'zod';
  * an Android app later) can ask for "everything since rev N" and keep a local copy in step.
  * Ids are made by the client, so an offline client can create items and replay them later; a
  * create with an id that exists is an update, which makes replays safe.
+ * Order is a number on every list and item (lower comes first); a client reorders by sending a value
+ * between its new neighbours, so one move is one small change. An item may have a `parentId`, making
+ * it a subtask of a top-level item in the same list (one level deep only).
  */
 
 export const MAIN_ID = 'main';
-export const LIST_KINDS = ['todo', 'ideas'] as const;
 const DONE_KEEP_MS = 30 * 24 * 3600e3;
 const TOMBSTONE_KEEP_MS = 60 * 24 * 3600e3;
 
 const id = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
 const stamp = z.string();
 
-export const TagSchema = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .transform((t) => t.replace(/^#+/, '').replace(/\s+/g, '-'))
-  .pipe(z.string().min(1).max(30));
-
 export const ListSchema = z.object({
   id,
   name: z.string().trim().min(1, 'name is required').max(40),
-  /** `ideas` lists show one box per tag; `todo` lists are one plain box. */
-  kind: z.enum(LIST_KINDS).default('todo'),
   order: z.number().default(0),
   updatedAt: stamp,
   rev: z.number().int(),
@@ -42,7 +35,9 @@ export const ItemSchema = z.object({
   id,
   listId: id,
   text: z.string().trim().min(1, 'text is required').max(500),
-  tags: z.array(TagSchema).max(5).default([]),
+  /** Set on a subtask: the top-level item it belongs to. Subtasks stay in their parent's list. */
+  parentId: id.nullable().default(null),
+  order: z.number().default(0),
   doneAt: stamp.nullable().default(null),
   createdAt: stamp,
   updatedAt: stamp,
@@ -55,18 +50,21 @@ const FileSchema = z.object({ rev: z.number().int(), lists: z.array(ListSchema),
 type FileData = z.infer<typeof FileSchema>;
 
 /** What a client may send for a list or an item. */
-const ListInput = z.object({ id: id.optional(), name: z.string(), kind: z.enum(LIST_KINDS).optional(), order: z.number().optional() });
+const ListInput = z.object({ id: id.optional(), name: z.string(), order: z.number().optional() });
 const ItemInput = z.object({
   id: id.optional(),
   listId: id.optional(),
   text: z.string(),
-  tags: z.array(z.string()).optional(),
+  parentId: id.nullable().optional(),
+  order: z.number().optional(),
   createdAt: stamp.optional(),
 });
 const ItemPatch = z.object({
   listId: id.optional(),
   text: z.string().optional(),
-  tags: z.array(z.string()).optional(),
+  /** Make it a subtask of this item, or `null` to make it a top-level item again. */
+  parentId: id.nullable().optional(),
+  order: z.number().optional(),
   done: z.boolean().optional(),
   /** `false` brings back an item deleted a moment ago (undo). */
   deleted: z.literal(false).optional(),
@@ -93,12 +91,6 @@ export class TodoStore {
     return { rev, lists: lists.filter((l) => l.rev > since), items: items.filter((i) => i.rev > since) };
   }
 
-  tags(): { tag: string; count: number }[] {
-    const n = new Map<string, number>();
-    for (const i of this.data.items) if (!i.deletedAt && !i.doneAt) for (const t of i.tags) n.set(t, (n.get(t) ?? 0) + 1);
-    return [...n].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-  }
-
   addList(body: unknown): TodoList {
     const input = ListInput.parse(body);
     const name = input.name.trim();
@@ -110,7 +102,6 @@ export class TodoStore {
     const next = ListSchema.parse({
       id: input.id ?? newId(),
       name,
-      kind: input.kind ?? existing?.kind ?? 'todo',
       order: input.order ?? existing?.order ?? Math.max(0, ...live.map((l) => l.order)) + 1,
       updatedAt: this.stamp(),
       rev: this.data.rev + 1,
@@ -150,15 +141,19 @@ export class TodoStore {
   /** Creates an item; an existing id is updated instead, so replaying a queued create is harmless. */
   addItem(body: unknown): TodoItem {
     const input = ItemInput.parse(body);
-    const listId = input.listId ?? MAIN_ID;
-    this.list(listId);
     const existing = input.id ? this.data.items.find((i) => i.id === input.id) : undefined;
+    const parentId = input.parentId !== undefined ? input.parentId : (existing?.parentId ?? null);
+    const parent = parentId ? this.parentFor(parentId, existing?.id) : null;
+    const listId = parent ? parent.listId : (input.listId ?? existing?.listId ?? MAIN_ID);
+    this.list(listId);
     const at = this.stamp();
     const next = ItemSchema.parse({
       id: input.id ?? newId(),
       listId,
       text: input.text,
-      tags: dedupe(input.tags ?? []),
+      parentId,
+      // New items go on top of a list; a new subtask goes at the bottom of its parent's.
+      order: input.order ?? existing?.order ?? this.edgeOrder(listId, parentId, parent ? 'end' : 'start'),
       doneAt: existing?.doneAt ?? null,
       createdAt: existing?.createdAt ?? input.createdAt ?? at,
       updatedAt: at,
@@ -174,20 +169,41 @@ export class TodoStore {
     const patch = ItemPatch.parse(body);
     const cur = this.data.items.find((i) => i.id === itemId);
     if (!cur || (cur.deletedAt && patch.deleted !== false)) throw httpError(404, 'No such item');
-    if (patch.listId) this.list(patch.listId);
+    const parentId = patch.parentId !== undefined ? patch.parentId : cur.parentId;
+    const parent = parentId ? this.parentFor(parentId, cur.id) : null;
+    if (parent && this.children(cur.id).length) throw httpError(400, 'An item with subtasks cannot become a subtask');
+    if (cur.parentId && parentId === cur.parentId && patch.listId && patch.listId !== cur.listId) {
+      throw httpError(400, 'A subtask moves with its parent');
+    }
+    const listId = parent ? parent.listId : (patch.listId ?? cur.listId);
+    this.list(listId);
+    const rev = this.data.rev + 1;
     const at = this.stamp();
+    const done = patch.done === undefined ? cur.doneAt : patch.done ? (cur.doneAt ?? at) : null;
     const next = ItemSchema.parse({
       ...cur,
-      listId: patch.listId ?? cur.listId,
+      listId,
+      parentId,
+      order: patch.order ?? (parentId !== cur.parentId ? this.edgeOrder(listId, parentId, parent ? 'end' : 'start') : cur.order),
       text: patch.text ?? cur.text,
-      tags: patch.tags ? dedupe(patch.tags) : cur.tags,
-      doneAt: patch.done === undefined ? cur.doneAt : patch.done ? (cur.doneAt ?? at) : null,
+      doneAt: done,
       deletedAt: patch.deleted === false ? null : cur.deletedAt,
       updatedAt: at,
-      rev: this.data.rev + 1,
+      rev,
     });
+    // Subtasks follow their parent: to another list, into done, and back out of done or deletion.
+    for (const c of this.children(cur.id, true)) {
+      const moved = c.listId !== listId;
+      let doneAt = c.doneAt;
+      if (patch.done === true && !c.doneAt && !c.deletedAt) doneAt = done;
+      else if (patch.done === false && c.doneAt && c.doneAt === cur.doneAt) doneAt = null;
+      const restore = patch.deleted === false && c.deletedAt !== null && c.deletedAt === cur.deletedAt;
+      if (moved || doneAt !== c.doneAt || restore) {
+        this.put(this.data.items, { ...c, listId, doneAt, deletedAt: restore ? null : c.deletedAt, updatedAt: at, rev });
+      }
+    }
     this.put(this.data.items, next);
-    this.commit(next.rev);
+    this.commit(rev);
     return next;
   }
 
@@ -195,8 +211,10 @@ export class TodoStore {
     const cur = this.data.items.find((i) => i.id === itemId && !i.deletedAt);
     if (!cur) return false;
     const at = this.stamp();
-    this.put(this.data.items, { ...cur, deletedAt: at, updatedAt: at, rev: this.data.rev + 1 });
-    this.commit(this.data.rev + 1);
+    const rev = this.data.rev + 1;
+    for (const c of this.children(cur.id)) this.put(this.data.items, { ...c, deletedAt: at, updatedAt: at, rev });
+    this.put(this.data.items, { ...cur, deletedAt: at, updatedAt: at, rev });
+    this.commit(rev);
     return true;
   }
 
@@ -222,6 +240,25 @@ export class TodoStore {
     if (!fs.existsSync(target) && fs.existsSync(this.file)) fs.copyFileSync(this.file, target);
     const old = fs.readdirSync(dir).filter((f) => /^todo-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().slice(0, -keep);
     for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  }
+
+  /** Live subtasks of an item (`withDeleted` adds the ones deleted along with it). */
+  private children(parentId: string, withDeleted = false): TodoItem[] {
+    return this.data.items.filter((i) => i.parentId === parentId && (withDeleted || !i.deletedAt));
+  }
+
+  private parentFor(parentId: string, selfId?: string): TodoItem {
+    const p = this.data.items.find((i) => i.id === parentId && !i.deletedAt);
+    if (!p || p.id === selfId) throw httpError(404, 'No such parent item');
+    if (p.parentId) throw httpError(400, 'Subtasks go one level deep');
+    return p;
+  }
+
+  /** An order value just before the first, or after the last, live item among the same siblings. */
+  private edgeOrder(listId: string, parentId: string | null, edge: 'start' | 'end'): number {
+    const orders = this.data.items.filter((i) => !i.deletedAt && i.listId === listId && i.parentId === parentId).map((i) => i.order);
+    if (!orders.length) return 0;
+    return edge === 'start' ? Math.min(...orders) - 1 : Math.max(...orders) + 1;
   }
 
   private list(listId: string): TodoList {
@@ -257,22 +294,40 @@ export class TodoStore {
     let changed = false;
     if (!this.data.lists.some((l) => l.id === MAIN_ID && !l.deletedAt)) {
       this.data.rev += 1;
-      this.put(this.data.lists, { id: MAIN_ID, name: 'ToDo', kind: 'todo', order: 0, updatedAt: at, rev: this.data.rev, deletedAt: null });
-      changed = true;
-    }
-    if (!this.data.lists.some((l) => !l.deletedAt && l.kind === 'ideas') && this.data.lists.length <= 1) {
-      this.data.rev += 1;
-      this.put(this.data.lists, { id: 'ideas', name: 'Ideas', kind: 'ideas', order: 1, updatedAt: at, rev: this.data.rev, deletedAt: null });
+      this.put(this.data.lists, { id: MAIN_ID, name: 'ToDo', order: 0, updatedAt: at, rev: this.data.rev, deletedAt: null });
       changed = true;
     }
     if (changed) this.write();
+  }
+
+  /**
+   * Files from before manual ordering have no `order` on items, and may hold `kind` on lists and
+   * `tags` on items (the zod schemas drop those on load; "ideas" lists simply become plain lists).
+   * Items get an order that keeps today's look (newest first) and a new rev, so a client's cached
+   * copy is replaced on its next pull.
+   */
+  private migrate(raw: unknown, data: FileData): FileData {
+    const rawItems = (raw as { items?: { id?: string; order?: unknown }[] }).items ?? [];
+    const unordered = new Set(rawItems.filter((i) => typeof i.order !== 'number').map((i) => i.id));
+    if (!unordered.size) return data;
+    const rev = data.rev + 1;
+    const byList = new Map<string, TodoItem[]>();
+    for (const i of data.items) byList.set(i.listId, [...(byList.get(i.listId) ?? []), i]);
+    for (const items of byList.values()) {
+      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+      items.forEach((i, n) => { if (unordered.has(i.id)) Object.assign(i, { order: n, rev }); });
+    }
+    const out = { ...data, rev };
+    this.data = out;
+    this.write();
+    return out;
   }
 
   private load(): FileData {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       const r = FileSchema.safeParse(raw);
-      if (r.success) return r.data;
+      if (r.success) return this.migrate(raw, r.data);
       this.log.warn(`${this.file} failed validation, starting empty (the daily backup has the old data): ${r.error.message}`);
       fs.copyFileSync(this.file, `${this.file}.invalid`);
     } catch (err) {
@@ -280,13 +335,4 @@ export class TodoStore {
     }
     return { rev: 0, lists: [], items: [] };
   }
-}
-
-function dedupe(tags: string[]): string[] {
-  const out: string[] = [];
-  for (const t of tags) {
-    const parsed = TagSchema.parse(t);
-    if (!out.includes(parsed)) out.push(parsed);
-  }
-  return out;
 }
