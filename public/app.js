@@ -7,6 +7,9 @@ import { cameraKey, cameraSettings, hideCameras, initCameras, showCameras } from
 import { devdashKey, hideDevdash, initDevdash, showDevdash } from './devdash.js';
 import { hideTodo, initTodo, showTodo, todoKey, todoUndo } from './todo.js';
 
+// Inside the Android app the bottom tabs are native, and the page makes room for touch.
+document.documentElement.classList.toggle('in-app', navigator.userAgent.includes('PortalApp'));
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

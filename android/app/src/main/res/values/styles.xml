@@ -1,0 +1,12 @@
+<resources>
+    <color name="bg">#0F1217</color>
+    <color name="ink">#F2F4F7</color>
+    <color name="ink2">#9AA4B2</color>
+    <color name="accent">#0099FF</color>
+    <color name="widget_bg">#E6141820</color>
+    <style name="Theme.Portal" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+</resources>

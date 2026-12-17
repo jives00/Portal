@@ -11,6 +11,13 @@ const MAIN = 'main';
 const RECENT_DONE = 8;
 const COLS = 3; // list boxes sit in this many columns, stacked within each
 
+/* Inside the Android app (which adds "PortalApp" to the user agent), lists sit in one column in an
+ * order kept on the phone, so arranging them there leaves the desktop's columns alone. */
+const APP = navigator.userAgent.includes('PortalApp');
+const APP_ORDER_KEY = 'portal-todo-app-order-v1';
+let appOrder = [];
+try { appOrder = JSON.parse(localStorage.getItem(APP_ORDER_KEY) || '[]'); } catch {}
+
 const T = {
   api: null, esc: null, toast: null, timer: null,
   rev: 0, lists: [], items: [], queue: [],
@@ -21,6 +28,7 @@ const T = {
   subAdd: null, // item id whose add-subtask box is open
   newList: false,
   drag: null, // { kind: 'item' | 'list', id } while something is being dragged
+  sorting: false, // app only: the lists are being rearranged
   dirty: false, // a render was skipped during a drag
   undo: null,
   panels: new Map(),
@@ -51,6 +59,20 @@ const lists = () => T.lists.filter(live).sort((a, b) => ord(a) - ord(b) || a.nam
 /** The column a list sits in (a cached list from before columns existed is dealt out by position). */
 const colOf = (l) => (Number.isInteger(l.column) ? l.column : lists().indexOf(l) % COLS);
 const listsIn = (c) => lists().filter((l) => colOf(l) === c).sort((a, b) => ord(a) - ord(b) || a.name.localeCompare(b.name));
+/** Lists in the phone's order; ones it hasn't placed yet keep the desktop's, column by column, at the end. */
+function appLists() {
+  const rank = (l) => { const i = appOrder.indexOf(l.id); return i < 0 ? appOrder.length : i; };
+  return [0, 1, 2].flatMap(listsIn).sort((a, b) => rank(a) - rank(b));
+}
+function moveAppList(id, by) {
+  const ids = appLists().map((l) => l.id);
+  const at = ids.indexOf(id);
+  if (at < 0 || at + by < 0 || at + by >= ids.length) return;
+  ids.splice(at + by, 0, ...ids.splice(at, 1));
+  appOrder = ids;
+  try { localStorage.setItem(APP_ORDER_KEY, JSON.stringify(ids)); } catch {}
+  render();
+}
 /** Open top-level items of a list, in the order shown. */
 const openItems = (listId) => T.items.filter((i) => live(i) && !i.parentId && !i.doneAt && i.listId === listId).sort(byOrder);
 /** Subtasks of an item, done ones included. */
@@ -317,6 +339,12 @@ function listHead(list) {
   if (T.rename === list.id) {
     return `<form class="td-rename" data-rename-form="${e(list.id)}"><input class="field" name="name" value="${e(list.name)}" maxlength="40" aria-label="List name"><button class="dd-link">Save</button><button type="button" class="dd-link" data-cancel-rename>Cancel</button></form>`;
   }
+  if (APP && T.sorting) {
+    const at = appLists().findIndex((l) => l.id === list.id);
+    return `<h2>${e(list.name)}</h2><span class="meta">${n}</span><span class="sp"></span>
+      <button class="td-ib td-sortbtn" data-up="${e(list.id)}" aria-label="Move up"${at === 0 ? ' disabled' : ''}>▲</button>
+      <button class="td-ib td-sortbtn" data-down="${e(list.id)}" aria-label="Move down"${at === lists().length - 1 ? ' disabled' : ''}>▼</button>`;
+  }
   const actions = list.id === MAIN ? '' : T.confirm === list.id
     ? `<span class="dd-confirm">Delete ${e(list.name)}? Its items move to ToDo.
         <button class="dd-link danger" data-remove-list="${e(list.id)}">Delete</button>
@@ -375,6 +403,7 @@ function render() {
     const col = grid.children[c];
     if (col.children[n] !== p.el) col.insertBefore(p.el, col.children[n] || null);
   });
+  if (APP) appLists().forEach((l, n) => { T.panels.get(l.id).el.style.order = n; });
   const done = recentDone().slice(0, RECENT_DONE);
   const dh = done.length
     ? `<div class="card td-done"><div class="td-box-h"><h3>Recently done</h3><span class="meta">kept 30 days</span></div>
@@ -394,6 +423,17 @@ export function initTodo({ api, esc, toast }) {
   T.esc = esc;
   T.toast = toast;
   const root = $('todoBody');
+
+  const sort = $('todoSort');
+  sort.hidden = !APP;
+  sort.onclick = () => {
+    T.sorting = !T.sorting;
+    sort.textContent = T.sorting ? 'Done' : 'Sort lists';
+    root.classList.toggle('sorting', T.sorting);
+    T.edit = T.rename = T.confirm = T.subAdd = null;
+    invalidate();
+    render();
+  };
 
   $('todoNewList').onclick = () => {
     T.newList = !T.newList;
@@ -415,6 +455,8 @@ export function initTodo({ api, esc, toast }) {
     if (!t) return;
     const d = t.dataset;
     if (d.done) patchItem(d.done, { done: true }, 'Marked done');
+    else if (d.up) moveAppList(d.up, -1);
+    else if (d.down) moveAppList(d.down, 1);
     else if (d.undone) patchItem(d.undone, { done: false });
     else if (d.del) removeItem(d.del);
     else if (d.text) { T.edit = d.text; invalidate(); render(); root.querySelector('[data-edit-text]')?.focus(); }

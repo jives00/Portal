@@ -2,6 +2,7 @@ import path from 'node:path';
 import fastifyStatic from '@fastify/static';
 import Fastify, { FastifyError } from 'fastify';
 import { ZodError } from 'zod';
+import { appVersion } from './appVersion';
 import { cameras } from './cameras';
 import { devdash } from './devdash';
 import { UpstreamError } from './http';
@@ -78,6 +79,7 @@ devdash(app, {
 });
 
 todo(app, { dataDir: DATA_DIR, log });
+appVersion(app);
 
 async function shutdown() {
   await cams.shutdown();
