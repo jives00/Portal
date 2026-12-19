@@ -30,7 +30,7 @@
         android:ellipsize="end"
         android:maxLines="3"
         android:textColor="@color/ink"
-        android:textSize="17sp" />
+        android:textSize="15sp" />
 
     <TextView
         android:id="@+id/row_due"
@@ -39,5 +39,5 @@
         android:paddingStart="6dp"
         android:paddingEnd="4dp"
         android:textColor="@color/ink2"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 </LinearLayout>

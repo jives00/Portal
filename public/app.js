@@ -810,7 +810,7 @@ $('keys').onclick = () => ($('keys').hidden = true);
  * the ends. Only reached when the key isn't typing and the view didn't claim it first (Cameras
  * keeps the arrows for stepping stills / skipping video once you've touched a camera). */
 function stepPage(by) {
-  const order = [...$('views').querySelectorAll('[data-view]')].map((a) => a.dataset.view);
+  const order = IN_APP ? ['home', 'todo', 'cameras', 'devdash'] : [...$('views').querySelectorAll('[data-view]')].map((a) => a.dataset.view);
   const i = order.indexOf(view);
   if (i < 0) return false;
   const next = order[(i + by + order.length) % order.length];
