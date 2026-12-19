@@ -30,7 +30,11 @@ class TodoWidget : AppWidgetProvider() {
                 drawAll(context)
                 if (!ok) toast(context)
             }
-            ACTION_DONE -> intent.getStringExtra(EXTRA_ITEM)?.let { id ->
+            ACTION_DONE -> if (intent.hasExtra(EXTRA_FOLD)) {
+                val widget = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
+                WidgetPrefs.toggleCollapsed(context, widget, intent.getStringExtra(EXTRA_FOLD)!!)
+                draw(context, widget)
+            } else intent.getStringExtra(EXTRA_ITEM)?.let { id ->
                 background {
                     val ok = TodoRepo.markDone(context, id)
                     if (ok) TodoRepo.refresh(context) else toast(context)
@@ -56,6 +60,7 @@ class TodoWidget : AppWidgetProvider() {
         private const val ACTION_REFRESH = "com.portal.app.REFRESH"
         private const val ACTION_DONE = "com.portal.app.DONE"
         private const val EXTRA_ITEM = "item"
+        private const val EXTRA_FOLD = "fold"
 
         fun drawAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -79,9 +84,11 @@ class TodoWidget : AppWidgetProvider() {
 
             // Mutable so each row can add its item id.
             val done = Intent(context, TodoWidget::class.java).setAction(ACTION_DONE)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widget)
+                .setData(Uri.parse("portal://widget/$widget/rows"))
             views.setPendingIntentTemplate(
                 R.id.widget_list,
-                PendingIntent.getBroadcast(context, 1, done, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE),
+                PendingIntent.getBroadcast(context, widget, done, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE),
             )
             views.setRemoteAdapter(R.id.widget_list, rows(context, widget))
             views.setEmptyView(R.id.widget_list, R.id.widget_empty)
@@ -91,13 +98,21 @@ class TodoWidget : AppWidgetProvider() {
         private fun rows(context: Context, widget: Int): RemoteViews.RemoteCollectionItems {
             val todos = TodoRepo.cached(context)
             val hidden = WidgetPrefs.hidden(context, widget)
+            val folded = WidgetPrefs.collapsed(context, widget)
             val today = LocalDate.now()
             val due = DateTimeFormatter.ofPattern("MMM d")
             val items = RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(3).setHasStableIds(false)
             var row = 0L
 
-            fun item(i: TodoItem, layout: Int) {
+            fun item(i: TodoItem, layout: Int, subs: Int = 0) {
                 val v = RemoteViews(context.packageName, layout)
+                if (layout == R.layout.widget_item) {
+                    v.setViewVisibility(R.id.row_fold, if (subs > 0) View.VISIBLE else View.INVISIBLE)
+                    if (subs > 0) {
+                        v.setImageViewResource(R.id.row_fold, if (i.id in folded) R.drawable.ic_chev_right else R.drawable.ic_chev_down)
+                        v.setOnClickFillInIntent(R.id.row_fold, Intent().putExtra(EXTRA_FOLD, i.id))
+                    }
+                }
                 v.setTextViewText(R.id.row_text, i.text)
                 val day = i.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
                 v.setViewVisibility(R.id.row_due, if (day == null) View.GONE else View.VISIBLE)
@@ -116,8 +131,9 @@ class TodoWidget : AppWidgetProvider() {
                 header.setTextViewText(R.id.row_text, list.name)
                 items.addItem(row++, header)
                 for (i in open) {
-                    item(i, R.layout.widget_item)
-                    todos.openSubs(i.id).forEach { item(it, R.layout.widget_sub) }
+                    val subs = todos.openSubs(i.id)
+                    item(i, R.layout.widget_item, subs.size)
+                    if (i.id !in folded) subs.forEach { item(it, R.layout.widget_sub) }
                 }
             }
             return items.build()

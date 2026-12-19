@@ -82,5 +82,14 @@ object WidgetPrefs {
             .apply()
     }
 
-    fun remove(c: Context, widget: Int) = prefs(c).edit().remove("order_$widget").remove("hidden_$widget").apply()
+    /** Parent tasks folded up in this widget (their subtasks hidden). */
+    fun collapsed(c: Context, widget: Int): Set<String> = strings(c, "collapsed_$widget").toSet()
+
+    fun toggleCollapsed(c: Context, widget: Int, item: String) {
+        val now = collapsed(c, widget).let { if (item in it) it - item else it + item }
+        prefs(c).edit().putString("collapsed_$widget", JSONArray(now.toList()).toString()).apply()
+    }
+
+    fun remove(c: Context, widget: Int) =
+        prefs(c).edit().remove("order_$widget").remove("hidden_$widget").remove("collapsed_$widget").apply()
 }

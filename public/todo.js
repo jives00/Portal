@@ -643,7 +643,8 @@ export function showTodo() {
   refresh();
   clearInterval(T.timer);
   T.timer = setInterval(() => { if (!document.hidden && !T.edit && !T.rename && !T.subAdd && !T.drag) refresh(); }, 10_000);
-  setTimeout(() => document.querySelector('.td-list .td-text-in')?.focus(), 50);
+  // On a computer the first add box is ready to type in; on the phone that would pop up the keyboard.
+  if (!APP) setTimeout(() => document.querySelector('.td-list .td-text-in')?.focus(), 50);
 }
 
 export function hideTodo() {
