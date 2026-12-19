@@ -19,6 +19,7 @@ android {
         versionCode = version.first * 10000 + version.second * 100 + version.third
         buildConfigField("String", "BUILD_TAG", "\"$buildTag\"")
         buildConfigField("String", "PORTAL_URL", "\"$portalUrl\"")
+        buildConfigField("String", "PORTAL_LAN_URL", "\"${System.getenv("PORTAL_LAN_URL") ?: "http://192.168.0.105:3012"}\"")
     }
     buildFeatures { buildConfig = true }
     signingConfigs {

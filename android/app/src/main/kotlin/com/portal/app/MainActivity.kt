@@ -38,6 +38,9 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
     private lateinit var bar: LinearLayout
     private lateinit var offline: View
+    private lateinit var offlineText: TextView
+    private lateinit var retryButton: Button
+    private var base = BuildConfig.PORTAL_URL
     private lateinit var banner: TextView
     private var release: Updater.Release? = null
     private var downloading = false
@@ -62,15 +65,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(getColor(R.color.bg))
-            visibility = View.GONE
             addView(TextView(context).apply {
-                text = "Can't reach Portal. Is Tailscale on?"
+                offlineText = this
+                text = "Connecting to Portal…"
                 textSize = 16f
                 setTextColor(getColor(R.color.ink))
                 setPadding(dp(24), 0, dp(24), dp(16))
                 gravity = Gravity.CENTER
             })
-            addView(Button(context).apply { text = "Retry"; setOnClickListener { retry() } }, ViewGroup.LayoutParams(-2, -2))
+            addView(Button(context).apply { retryButton = this; text = "Retry"; visibility = View.GONE; setOnClickListener { retry() } }, ViewGroup.LayoutParams(-2, -2))
         }
         banner = TextView(this).apply {
             setBackgroundColor(getColor(R.color.accent))
@@ -147,7 +150,7 @@ class MainActivity : Activity() {
         buttons[i].compoundDrawableTintList = ColorStateList.valueOf(color)
     }
 
-    private fun urlFor(view: String) = "${BuildConfig.PORTAL_URL}/" + if (view == "home") "" else "#$view"
+    private fun urlFor(view: String) = "$base/" + if (view == "home") "" else "#$view"
 
     private fun viewOf(url: String?): String {
         val hash = url?.let { Uri.parse(it).fragment }
@@ -159,33 +162,50 @@ class MainActivity : Activity() {
         val url = urlFor(view)
         val current = web.url
         when {
-            current == null || failed -> { failed = false; offline.visibility = View.GONE; web.loadUrl(url) }
+            current == null || failed -> load(view)
             // A hash change inside the loaded page, so tabs switch without reloading.
             viewOf(current) != view -> web.evaluateJavascript("location.hash = '${if (view == "home") "" else view}'", null)
         }
     }
 
-    private fun retry() {
-        val view = viewOf(web.url)
+    /** Finds a reachable address (Tailscale, then the LAN) before loading, so a dead one fails in seconds. */
+    private fun load(view: String) {
         failed = false
-        offline.visibility = View.GONE
-        web.loadUrl(urlFor(view))
+        offlineText.text = "Connecting to Portal…"
+        retryButton.visibility = View.GONE
+        offline.visibility = View.VISIBLE
+        thread {
+            PortalApi.forget()
+            val found = PortalApi.base()
+            runOnUiThread {
+                base = found
+                web.loadUrl(urlFor(view))
+            }
+        }
     }
+
+    private fun retry() = load(viewOf(web.url))
 
     private val client = object : WebViewClient() {
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = mark(viewOf(url))
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            val portal = Uri.parse(BuildConfig.PORTAL_URL)
+            val portal = Uri.parse(base)
             if (request.url.host == portal.host && request.url.port == portal.port) return false
             // Dock links, scores and the other apps open in the browser.
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
             return true
         }
 
+        override fun onPageFinished(view: WebView, url: String) {
+            if (!failed) offline.visibility = View.GONE
+        }
+
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (!request.isForMainFrame) return
             failed = true
+            offlineText.text = "Can't reach Portal. Is Tailscale on?"
+            retryButton.visibility = View.VISIBLE
             offline.visibility = View.VISIBLE
         }
     }
