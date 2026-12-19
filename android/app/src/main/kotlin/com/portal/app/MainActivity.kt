@@ -29,9 +29,9 @@ class MainActivity : Activity() {
 
     private val tabs = listOf(
         Tab("home", "Home", R.drawable.tab_home),
+        Tab("todo", "ToDo", R.drawable.tab_todo),
         Tab("cameras", "Cam", R.drawable.tab_cam),
         Tab("devdash", "DevDash", R.drawable.tab_devdash),
-        Tab("todo", "ToDo", R.drawable.tab_todo),
     )
     private val buttons = mutableListOf<TextView>()
     private lateinit var web: WebView
@@ -126,7 +126,13 @@ class MainActivity : Activity() {
         web.onPause()
         // Whatever was changed in the app shows on the widget straight away.
         val app = applicationContext
-        thread { if (TodoRepo.refresh(app)) TodoWidget.drawAll(app) }
+        // The page's change may still be on its way to the server, so look again a little later.
+        thread {
+            for (wait in longArrayOf(0, 2500, 6000)) {
+                Thread.sleep(wait)
+                if (TodoRepo.refresh(app)) TodoWidget.drawAll(app)
+            }
+        }
     }
 
     override fun onDestroy() {

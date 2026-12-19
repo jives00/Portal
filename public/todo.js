@@ -647,6 +647,9 @@ export function showTodo() {
   if (!APP) setTimeout(() => document.querySelector('.td-list .td-text-in')?.focus(), 50);
 }
 
+// Coming back to the tab (or the app) pulls straight away instead of waiting for the next tick.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && T.timer) refresh(); });
+
 export function hideTodo() {
   clearInterval(T.timer);
   T.timer = null;

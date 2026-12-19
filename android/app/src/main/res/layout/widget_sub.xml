@@ -3,7 +3,7 @@
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="63dp">
+    android:paddingStart="51dp">
 
     <ImageView
         android:id="@+id/row_check"
