@@ -115,6 +115,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        followAddress()
         if (!downloading) thread {
             val found = Updater.check()
             runOnUiThread { if (!downloading) offer(found) }
@@ -190,7 +191,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun retry() = load(viewOf(web.url))
+    /**
+     * The loaded page talks to the address it came from. If that address stopped answering (Tailscale
+     * switched off at home) and another one works, reload from the one that works, or ToDo changes
+     * would sit unsent. A page holding unsent changes is left alone: they live in that address's storage.
+     */
+    private fun followAddress() {
+        val loaded = web.url?.let { Uri.parse(it) } ?: return
+        if (failed) return
+        thread {
+            PortalApi.forget()
+            val found = PortalApi.base()
+            val now = Uri.parse(found)
+            if (now.host == loaded.host && now.port == loaded.port) return@thread
+            runOnUiThread {
+                web.evaluateJavascript("(document.getElementById('todoMeta')||{}).textContent||''") { pending ->
+                    if (pending == "\"\"" || pending == "null") load(viewOf(web.url))
+                }
+            }
+        }
+    }
+
+    private fun retry() =load(viewOf(web.url))
 
     private val client = object : WebViewClient() {
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = mark(viewOf(url))
