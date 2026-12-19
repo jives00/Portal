@@ -565,4 +565,12 @@ body:is([data-view="cameras"], [data-view="devdash"], [data-view="todo"]) .topba
 .in-app .td-x { font-size: 20px; padding: 0 6px; }
 .in-app .sorting :is(.td-add, .td-body), .in-app .sorting .td-donewrap { display: none; }
 .in-app .td-sortbtn { width: 44px; height: 36px; }
+.in-app #camPick, .in-app #camYest { display: none !important; }
+.in-app .photo-ctl #arrangeCards[hidden] { display: none; }
+.cards .card { position: relative; }
+.cards.arranging .card > :not(.arr) { opacity: .35; pointer-events: none; }
+.arr { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.arr span { flex: 1; font: 600 15px/1 var(--f-display); letter-spacing: .1em; text-transform: uppercase; }
+.arr button { width: 44px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,.1); color: var(--ink); font-size: 14px; }
+.td-donewrap:not(:empty) { margin-top: 14px; }
 .td-sortbtn:disabled { opacity: .25; }

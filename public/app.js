@@ -387,11 +387,29 @@ function stocksCard() {
  * Rebuilding the whole row replayed the entrance animation and reloaded the poster on every poll.
  */
 const cardHtml = {};
+/* Inside the Android app the cards keep their own order on the phone ("Arrange" button), so
+ * moving them there leaves the desktop's order alone. */
+const IN_APP = navigator.userAgent.includes('PortalApp');
+const CARD_KEY = 'portal-cards-app-order-v1';
+let appCards = [];
+try { appCards = JSON.parse(localStorage.getItem(CARD_KEY) || '[]'); } catch {}
+let arranging = false;
+const rank = ([id, n]) => { const i = appCards.indexOf(id); return i < 0 ? appCards.length + n : i; };
+function moveCard(id, by) {
+  const ids = [...$('cards').children].map((el) => el.dataset.card);
+  const at = ids.indexOf(id);
+  if (at < 0 || at + by < 0 || at + by >= ids.length) return;
+  ids.splice(at + by, 0, ...ids.splice(at, 1));
+  appCards = ids;
+  try { localStorage.setItem(CARD_KEY, JSON.stringify(ids)); } catch {}
+  renderCards();
+}
 function renderCards() {
   const box = $('cards');
   const make = { scores: scoresCard, stocks: stocksCard, weather: weatherCard };
   // Settings cached by an older version can name a card that no longer exists (the old camera card).
-  const ids = (S ? S.cards.filter((c) => c.on).map((c) => c.id) : ['scores', 'stocks', 'weather']).filter((id) => make[id]);
+  let ids = (S ? S.cards.filter((c) => c.on).map((c) => c.id) : ['scores', 'stocks', 'weather']).filter((id) => make[id]);
+  if (IN_APP) ids = ids.map((id, n) => [id, n]).sort((a, b) => rank(a) - rank(b)).map(([id]) => id);
   [...box.children].forEach((el) => { if (!ids.includes(el.dataset.card)) el.remove(); });
   ids.forEach((id, i) => {
     const html = make[id]();
@@ -408,6 +426,11 @@ function renderCards() {
       cardHtml[id] = html;
     }
     if (box.children[i] !== el) box.insertBefore(el, box.children[i]);
+  });
+  box.classList.toggle('arranging', arranging);
+  if (arranging) ids.forEach((id, i) => {
+    const el = box.querySelector(`:scope > [data-card="${id}"]`);
+    if (el && !el.querySelector(':scope > .arr')) el.insertAdjacentHTML('afterbegin', `<div class="arr"><span>${id[0].toUpperCase() + id.slice(1)}</span><button data-arr="${id}" data-by="-1" aria-label="Move up">▲</button><button data-arr="${id}" data-by="1" aria-label="Move down">▼</button></div>`);
   });
   box.classList.toggle('hide', local.focus);
   // The rise-in animation is for the first paint only.
@@ -786,16 +809,49 @@ $('keys').onclick = () => ($('keys').hidden = true);
 /** Left / right arrows step to the previous / next page, in the order of the top bar, wrapping at
  * the ends. Only reached when the key isn't typing and the view didn't claim it first (Cameras
  * keeps the arrows for stepping stills / skipping video once you've touched a camera). */
-function arrowNav(e) {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return false;
-  if (e.shiftKey) return false;
+function stepPage(by) {
   const order = [...$('views').querySelectorAll('[data-view]')].map((a) => a.dataset.view);
   const i = order.indexOf(view);
   if (i < 0) return false;
-  const next = order[(i + (e.key === 'ArrowLeft' ? -1 : 1) + order.length) % order.length];
-  e.preventDefault();
+  const next = order[(i + by + order.length) % order.length];
   location.hash = next === 'home' ? '' : next;
   return true;
+}
+function arrowNav(e) {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return false;
+  if (e.shiftKey) return false;
+  if (!stepPage(e.key === 'ArrowLeft' ? -1 : 1)) return false;
+  e.preventDefault();
+  return true;
+}
+
+/* In the Android app, swiping sideways steps between pages. Swipes that start on something that
+ * scrolls sideways (a timeline, a video, a slider) are left to it. */
+if (IN_APP) {
+  let t0 = null;
+  const sideways = (el) => {
+    for (; el && el !== document.body; el = el.parentElement) {
+      if (el.matches('video, input, select, textarea, .lane, .timeline')) return true;
+      const ox = getComputedStyle(el).overflowX;
+      if ((ox === 'auto' || ox === 'scroll') && el.scrollWidth > el.clientWidth) return true;
+    }
+    return false;
+  };
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    t0 = e.touches.length === 1 && t.clientX > 24 && t.clientX < innerWidth - 24 && !sideways(e.target) ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    const s = t0; t0 = null;
+    if (!s) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dx) > 90 && Math.abs(dy) < Math.abs(dx) * 0.5 && Date.now() - s.at < 700) stepPage(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  const arrange = $('arrangeCards');
+  arrange.hidden = false;
+  arrange.onclick = () => { arranging = !arranging; arrange.setAttribute('aria-pressed', String(arranging)); $('cards').querySelectorAll('.arr').forEach((el) => el.remove()); renderCards(); };
+  $('cards').addEventListener('click', (e) => { const b = e.target.closest('[data-arr]'); if (b) moveCard(b.dataset.arr, Number(b.dataset.by)); });
 }
 
 /* ================= pages ================= */
