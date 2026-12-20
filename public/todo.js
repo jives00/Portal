@@ -77,7 +77,8 @@ function moveAppList(id, by) {
 const openItems = (listId) => T.items.filter((i) => live(i) && !i.parentId && !i.doneAt && i.listId === listId).sort(byOrder);
 /** Subtasks of an item, done ones included. */
 const subs = (parentId) => T.items.filter((i) => live(i) && i.parentId === parentId).sort((a, b) => ord(a) - ord(b) || a.createdAt.localeCompare(b.createdAt));
-const recentDone = () => T.items.filter((i) => live(i) && !i.parentId && i.doneAt).sort((a, b) => b.doneAt.localeCompare(a.doneAt));
+/** Done top-level items, and done subtasks of tasks that are still open (those move here on their own). */
+const recentDone = () => T.items.filter((i) => live(i) && i.doneAt && (!i.parentId || !T.items.find((p) => p.id === i.parentId)?.doneAt)).sort((a, b) => b.doneAt.localeCompare(a.doneAt));
 /** A number that sorts between `a` and `b` (either may be missing: the start or end of the list). */
 const between = (a, b) => (a === undefined ? (b === undefined ? 0 : b - 1) : b === undefined ? a + 1 : (a + b) / 2);
 
@@ -320,7 +321,7 @@ function rowHtml(i, top) {
 
 function itemRow(i, top = true) {
   const e = T.esc;
-  const kids = top ? subs(i.id) : [];
+  const kids = top ? subs(i.id).filter((k) => !k.doneAt) : []; // a finished subtask moves to Recently done
   const adding = top && T.subAdd === i.id;
   const subList = (kids.length && !folded.has(i.id)) || adding
     ? `<ul class="td-subs">${(folded.has(i.id) ? [] : kids).map((k) => itemRow(k, false)).join('')}${adding ? `<li><form class="td-subform" data-subform="${e(i.id)}" autocomplete="off"><input class="field td-subin" maxlength="500" placeholder="Add a subtask" aria-label="Add a subtask"></form></li>` : ''}</ul>`
@@ -407,7 +408,7 @@ function render() {
   const done = recentDone().slice(0, RECENT_DONE);
   const dh = done.length
     ? `<div class="card td-done"><div class="td-box-h"><h3>Recently done</h3><span class="meta">kept 30 days</span></div>
-        <ul class="td-items">${done.map((i) => `<li class="td-item done" data-id="${T.esc(i.id)}"><div class="td-row">${CHECK(i)}<span class="td-text">${T.esc(i.text)}</span></div></li>`).join('')}</ul></div>`
+        <ul class="td-items">${done.map((i) => `<li class="td-item done" data-id="${T.esc(i.id)}"><div class="td-row">${CHECK(i)}<span class="td-text">${T.esc(i.text)}</span>${i.parentId ? `<span class="td-due" title="Subtask of">${T.esc(T.items.find((p) => p.id === i.parentId)?.text.slice(0, 24) ?? '')}</span>` : ''}</div></li>`).join('')}</ul></div>`
     : '';
   let dn = root.querySelector('.td-donewrap');
   if (!dn) dn = root.appendChild(Object.assign(document.createElement('div'), { className: 'td-donewrap' }));
