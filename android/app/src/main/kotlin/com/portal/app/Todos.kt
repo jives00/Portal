@@ -31,42 +31,82 @@ object TodoRepo {
     private fun prefs(c: Context) = c.getSharedPreferences("todo", Context.MODE_PRIVATE)
 
     /**
-     * The last copy from Portal, less anything marked done on this phone that hasn't reached the server
-     * yet (and the subtasks of those). `keep` are items still shown while their check animation plays.
+     * The last copy from Portal with this phone's unsent changes applied: items marked done are left out
+     * (with their subtasks) and items added here are put on top of their list. `keep` are items still
+     * shown while their check animation plays.
      */
     fun cached(c: Context, keep: Set<String> = emptySet()): Todos {
         val all = prefs(c).getString("data", null)?.let { parse(JSONObject(it)) } ?: Todos(emptyList(), emptyList())
-        val gone = outbox(c) - keep
-        if (gone.isEmpty()) return all
-        return all.copy(items = all.items.filter { it.id !in gone && it.parentId !in gone })
+        val ops = synchronized(this) { ops(c) }
+        if (ops.isEmpty()) return all
+        val gone = ops.filter { it.getString("t") == "done" }.map { it.getString("id") }.toSet() - keep
+        var items = all.items
+        val known = items.map { it.id }.toSet()
+        for (op in ops.filter { it.getString("t") == "add" && it.getString("id") !in known }) {
+            val list = op.getString("listId")
+            val top = items.filter { it.listId == list && it.parentId == null }.minOfOrNull { it.order } ?: 1.0
+            items = items + TodoItem(
+                op.getString("id"), list, null, op.getString("text"), top - 1,
+                if (op.isNull("dueDate")) null else op.getString("dueDate"), op.getString("createdAt"), false,
+            )
+        }
+        return all.copy(items = items.filter { it.id !in gone && it.parentId !in gone })
     }
 
-    /** Ids marked done here, waiting to be sent. Kept on disk so they survive being offline or restarted. */
-    private fun outbox(c: Context): Set<String> =
-        prefs(c).getString("outbox", null)?.let { JSONArray(it) }?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+    /** Changes made on this phone and not yet sent, kept on disk so they survive being offline or restarted. */
+    private fun ops(c: Context): List<JSONObject> =
+        prefs(c).getString("outbox", null)?.let { runCatching { JSONArray(it) }.getOrNull() }
+            ?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
 
-    private fun setOutbox(c: Context, ids: Set<String>) {
-        prefs(c).edit().putString("outbox", JSONArray(ids.toList()).toString()).commit()
+    private fun setOps(c: Context, ops: List<JSONObject>) {
+        prefs(c).edit().putString("outbox", JSONArray(ops).toString()).commit()
     }
 
-    fun hasPending(c: Context) = synchronized(this) { outbox(c).isNotEmpty() }
+    private fun queue(c: Context, op: JSONObject) = synchronized(this) {
+        setOps(c, ops(c) + op.put("k", java.util.UUID.randomUUID().toString()))
+    }
+
+    fun hasPending(c: Context) = synchronized(this) { ops(c).isNotEmpty() }
 
     /** Marks an item done on this phone straight away; [sync] sends it when Portal can be reached. */
-    fun markDone(c: Context, id: String) = synchronized(this) { setOutbox(c, outbox(c) + id) }
+    fun markDone(c: Context, id: String) = queue(c, JSONObject().put("t", "done").put("id", id))
+
+    /** Adds an item on this phone straight away (the main list when `listId` is null); [sync] sends it later. */
+    fun addItem(c: Context, text: String, listId: String?, dueDate: String?) = queue(
+        c,
+        JSONObject().put("t", "add").put("id", java.util.UUID.randomUUID().toString().replace("-", "").take(16))
+            .put("listId", listId ?: "main").put("text", text).put("dueDate", dueDate ?: JSONObject.NULL)
+            .put("createdAt", java.time.Instant.now().toString()),
+    )
+
+    private val syncing = java.util.concurrent.locks.ReentrantLock()
 
     /** Sends the queued changes. Stops (keeping the rest) when Portal can't be reached; true when all went. */
-    fun sync(c: Context): Boolean = synchronized(this) {
-        for (id in outbox(c)) {
-            try {
-                PortalApi.request("api/todo/items/$id", "PATCH", JSONObject().put("done", true))
-            } catch (e: java.io.IOException) {
-                return false
-            } catch (e: Exception) {
-                // Portal refused it (the item is gone): nothing to retry.
+    fun sync(c: Context): Boolean {
+        if (!syncing.tryLock()) return false // another send is running
+        try {
+            for (op in synchronized(this) { ops(c) }) {
+                try {
+                    when (op.getString("t")) {
+                        "done" -> PortalApi.request("api/todo/items/${op.getString("id")}", "PATCH", JSONObject().put("done", true))
+                        "add" -> PortalApi.request(
+                            "api/todo/items", "POST",
+                            JSONObject().put("id", op.getString("id")).put("listId", op.getString("listId"))
+                                .put("text", op.getString("text")).put("dueDate", op.opt("dueDate"))
+                                .put("createdAt", op.getString("createdAt")),
+                        )
+                    }
+                } catch (e: java.io.IOException) {
+                    return false
+                } catch (e: Exception) {
+                    // Portal refused it (the item is gone, the list was deleted): nothing to retry.
+                }
+                synchronized(this) { setOps(c, ops(c).filter { it.optString("k") != op.optString("k") }) }
             }
-            setOutbox(c, outbox(c) - id)
+            return true
+        } finally {
+            syncing.unlock()
         }
-        true
     }
 
     /** Sends what is queued, then fetches and caches; false (keeping the old copy) when Portal can't be reached. */

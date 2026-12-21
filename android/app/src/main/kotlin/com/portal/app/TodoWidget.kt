@@ -40,7 +40,6 @@ class TodoWidget : AppWidgetProvider() {
                     // Done on the phone at once: a check, a fade, then gone. Portal hears about it after
                     // (or whenever it can be reached; a failed send stays queued).
                     TodoRepo.markDone(context, id)
-                    SyncJob.schedule(context)
                     completing[id] = CHECKED
                     drawAll(context)
                     Thread.sleep(280)
@@ -49,6 +48,7 @@ class TodoWidget : AppWidgetProvider() {
                     Thread.sleep(300)
                     completing.remove(id)
                     drawAll(context)
+                    SyncJob.schedule(context)
                     if (TodoRepo.refresh(context)) drawAll(context)
                 }
             }
@@ -89,7 +89,10 @@ class TodoWidget : AppWidgetProvider() {
 
             val open = PendingIntent.getActivity(context, 0, MainActivity.intentFor(context, "todo"), immutable)
             views.setOnClickPendingIntent(R.id.widget_title, open)
-            views.setOnClickPendingIntent(R.id.widget_add, open)
+            views.setOnClickPendingIntent(
+                R.id.widget_add,
+                PendingIntent.getActivity(context, 1, Intent(context, QuickAddActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), immutable),
+            )
             val refresh = Intent(context, TodoWidget::class.java).setAction(ACTION_REFRESH)
             views.setOnClickPendingIntent(R.id.widget_refresh, PendingIntent.getBroadcast(context, 0, refresh, immutable))
             val config = Intent(context, WidgetConfigActivity::class.java)
@@ -141,9 +144,9 @@ class TodoWidget : AppWidgetProvider() {
                     else -> {
                         v.setImageViewResource(R.id.row_check, R.drawable.ic_check_circle)
                         if (completing[i.id] == FADING) {
-                            v.setFloat(R.id.row_check, "setAlpha", 0.35f)
-                            v.setFloat(R.id.row_text, "setAlpha", 0.35f)
-                            v.setFloat(R.id.row_due, "setAlpha", 0.35f)
+                            v.setInt(R.id.row_check, "setImageAlpha", 90)
+                            v.setTextColor(R.id.row_text, 0x66F2F4F7)
+                            v.setTextColor(R.id.row_due, 0x669AA4B2)
                         }
                     }
                 }

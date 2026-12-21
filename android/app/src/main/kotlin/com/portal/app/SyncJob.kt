@@ -29,7 +29,7 @@ class SyncJob : JobService() {
             val job = JobInfo.Builder(ID, ComponentName(context, SyncJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build()
-            context.getSystemService(JobScheduler::class.java).schedule(job)
+            runCatching { context.getSystemService(JobScheduler::class.java).schedule(job) }
         }
     }
 }
