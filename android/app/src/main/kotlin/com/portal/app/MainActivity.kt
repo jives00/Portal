@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -183,9 +184,15 @@ class MainActivity : Activity() {
         offline.visibility = View.VISIBLE
         thread {
             PortalApi.forget()
-            val found = PortalApi.base()
+            val found = PortalApi.probe()
+            val prefs = getSharedPreferences("portal", MODE_PRIVATE)
+            // Out of reach: open the saved copy of the page (and its stored ToDo list and queue) from the
+            // address that was last used, so changes can still be made and sync when Portal answers.
+            val address = found ?: prefs.getString("lastBase", null) ?: PortalApi.base()
+            if (found != null) prefs.edit().putString("lastBase", found).apply()
             runOnUiThread {
-                base = found
+                base = address
+                web.settings.cacheMode = if (found != null) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
                 web.loadUrl(urlFor(view))
             }
         }
@@ -201,7 +208,7 @@ class MainActivity : Activity() {
         if (failed) return
         thread {
             PortalApi.forget()
-            val found = PortalApi.base()
+            val found = PortalApi.probe() ?: return@thread // out of reach: stay on the page already open
             val now = Uri.parse(found)
             if (now.host == loaded.host && now.port == loaded.port) return@thread
             runOnUiThread {
@@ -232,6 +239,7 @@ class MainActivity : Activity() {
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (!request.isForMainFrame) return
             failed = true
+            // Not even a saved copy of the page: nothing to show until Portal answers once.
             offlineText.text = "Can't reach Portal. Is Tailscale on?"
             retryButton.visibility = View.VISIBLE
             offline.visibility = View.VISIBLE

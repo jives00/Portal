@@ -24,6 +24,9 @@ object PortalApi {
 
     fun forget() { chosen = null }
 
+    /** The first address that answers right now, or null when none does (offline). Blocking. */
+    fun probe(): String? = candidates.firstOrNull { reachable(it) }?.also { chosen = it }
+
     fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val c = URL("${base()}/$path").openConnection() as HttpURLConnection
         try {

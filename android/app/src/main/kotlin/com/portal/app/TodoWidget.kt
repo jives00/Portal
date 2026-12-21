@@ -19,6 +19,7 @@ class TodoWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         ids.forEach { draw(context, it) } // the cached copy first, then whatever Portal has now
         background { if (TodoRepo.refresh(context)) drawAll(context) }
+        if (TodoRepo.hasPending(context)) SyncJob.schedule(context)
     }
 
     override fun onDeleted(context: Context, ids: IntArray) = ids.forEach { WidgetPrefs.remove(context, it) }
@@ -36,9 +37,19 @@ class TodoWidget : AppWidgetProvider() {
                 draw(context, widget)
             } else intent.getStringExtra(EXTRA_ITEM)?.let { id ->
                 background {
-                    val ok = TodoRepo.markDone(context, id)
-                    if (ok) TodoRepo.refresh(context) else toast(context)
+                    // Done on the phone at once: a check, a fade, then gone. Portal hears about it after
+                    // (or whenever it can be reached; a failed send stays queued).
+                    TodoRepo.markDone(context, id)
+                    SyncJob.schedule(context)
+                    completing[id] = CHECKED
                     drawAll(context)
+                    Thread.sleep(280)
+                    completing[id] = FADING
+                    drawAll(context)
+                    Thread.sleep(300)
+                    completing.remove(id)
+                    drawAll(context)
+                    if (TodoRepo.refresh(context)) drawAll(context)
                 }
             }
             else -> super.onReceive(context, intent)
@@ -61,6 +72,11 @@ class TodoWidget : AppWidgetProvider() {
         private const val ACTION_DONE = "com.portal.app.DONE"
         private const val EXTRA_ITEM = "item"
         private const val EXTRA_FOLD = "fold"
+        private const val CHECKED = 1
+        private const val FADING = 2
+
+        /** Items just ticked off whose row is still showing its check and fade, by stage. */
+        private val completing = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
         fun drawAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -96,7 +112,7 @@ class TodoWidget : AppWidgetProvider() {
         }
 
         private fun rows(context: Context, widget: Int): RemoteViews.RemoteCollectionItems {
-            val todos = TodoRepo.cached(context)
+            val todos = TodoRepo.cached(context, completing.keys)
             val hidden = WidgetPrefs.hidden(context, widget)
             val folded = WidgetPrefs.collapsed(context, widget)
             val today = LocalDate.now()
@@ -120,7 +136,17 @@ class TodoWidget : AppWidgetProvider() {
                     v.setTextViewText(R.id.row_due, day.format(due))
                     v.setTextColor(R.id.row_due, if (day < today) 0xFFFFB4AB.toInt() else context.getColor(R.color.ink2))
                 }
-                v.setOnClickFillInIntent(R.id.row_check, Intent().putExtra(EXTRA_ITEM, i.id))
+                when (completing[i.id]) {
+                    null -> v.setOnClickFillInIntent(R.id.row_check, Intent().putExtra(EXTRA_ITEM, i.id))
+                    else -> {
+                        v.setImageViewResource(R.id.row_check, R.drawable.ic_check_circle)
+                        if (completing[i.id] == FADING) {
+                            v.setFloat(R.id.row_check, "setAlpha", 0.35f)
+                            v.setFloat(R.id.row_text, "setAlpha", 0.35f)
+                            v.setFloat(R.id.row_due, "setAlpha", 0.35f)
+                        }
+                    }
+                }
                 items.addItem(row++, v)
             }
 

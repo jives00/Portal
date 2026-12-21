@@ -30,17 +30,51 @@ data class Todos(val lists: List<TodoList>, val items: List<TodoItem>) {
 object TodoRepo {
     private fun prefs(c: Context) = c.getSharedPreferences("todo", Context.MODE_PRIVATE)
 
-    fun cached(c: Context): Todos = prefs(c).getString("data", null)?.let { parse(JSONObject(it)) } ?: Todos(emptyList(), emptyList())
+    /**
+     * The last copy from Portal, less anything marked done on this phone that hasn't reached the server
+     * yet (and the subtasks of those). `keep` are items still shown while their check animation plays.
+     */
+    fun cached(c: Context, keep: Set<String> = emptySet()): Todos {
+        val all = prefs(c).getString("data", null)?.let { parse(JSONObject(it)) } ?: Todos(emptyList(), emptyList())
+        val gone = outbox(c) - keep
+        if (gone.isEmpty()) return all
+        return all.copy(items = all.items.filter { it.id !in gone && it.parentId !in gone })
+    }
 
-    /** Fetches and caches; returns false (keeping the old copy) when Portal can't be reached. */
+    /** Ids marked done here, waiting to be sent. Kept on disk so they survive being offline or restarted. */
+    private fun outbox(c: Context): Set<String> =
+        prefs(c).getString("outbox", null)?.let { JSONArray(it) }?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+
+    private fun setOutbox(c: Context, ids: Set<String>) {
+        prefs(c).edit().putString("outbox", JSONArray(ids.toList()).toString()).commit()
+    }
+
+    fun hasPending(c: Context) = synchronized(this) { outbox(c).isNotEmpty() }
+
+    /** Marks an item done on this phone straight away; [sync] sends it when Portal can be reached. */
+    fun markDone(c: Context, id: String) = synchronized(this) { setOutbox(c, outbox(c) + id) }
+
+    /** Sends the queued changes. Stops (keeping the rest) when Portal can't be reached; true when all went. */
+    fun sync(c: Context): Boolean = synchronized(this) {
+        for (id in outbox(c)) {
+            try {
+                PortalApi.request("api/todo/items/$id", "PATCH", JSONObject().put("done", true))
+            } catch (e: java.io.IOException) {
+                return false
+            } catch (e: Exception) {
+                // Portal refused it (the item is gone): nothing to retry.
+            }
+            setOutbox(c, outbox(c) - id)
+        }
+        true
+    }
+
+    /** Sends what is queued, then fetches and caches; false (keeping the old copy) when Portal can't be reached. */
     fun refresh(c: Context): Boolean = runCatching {
+        if (!sync(c)) return false
         val json = PortalApi.request("api/todo")
         parse(json)
         prefs(c).edit().putString("data", json.toString()).commit()
-    }.isSuccess
-
-    fun markDone(c: Context, id: String): Boolean = runCatching {
-        PortalApi.request("api/todo/items/$id", "PATCH", JSONObject().put("done", true))
     }.isSuccess
 
     private fun parse(json: JSONObject): Todos {
