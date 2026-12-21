@@ -40,6 +40,7 @@ class TodoWidget : AppWidgetProvider() {
                     // Done on the phone at once: a check, a fade, then gone. Portal hears about it after
                     // (or whenever it can be reached; a failed send stays queued).
                     TodoRepo.markDone(context, id)
+                    SyncJob.schedule(context) // sends it even if this animation is cut short
                     completing[id] = CHECKED
                     drawAll(context)
                     Thread.sleep(280)

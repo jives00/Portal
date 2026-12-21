@@ -4,6 +4,9 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** Portal answered, but with an error status. */
+class HttpError(val code: Int) : RuntimeException("HTTP $code")
+
 /** Blocking calls to Portal; use them off the main thread. */
 object PortalApi {
     /** Tried in order: Tailscale, then the home network (the phone may be home with Tailscale off). */
@@ -38,7 +41,7 @@ object PortalApi {
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toString().toByteArray()) }
             }
-            check(c.responseCode in 200..299) { "HTTP ${c.responseCode}" }
+            if (c.responseCode !in 200..299) throw HttpError(c.responseCode)
             return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         } catch (e: java.io.IOException) {
             forget()

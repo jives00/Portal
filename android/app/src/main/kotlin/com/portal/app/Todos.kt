@@ -96,10 +96,14 @@ object TodoRepo {
                                 .put("createdAt", op.getString("createdAt")),
                         )
                     }
-                } catch (e: java.io.IOException) {
-                    return false
+                } catch (e: HttpError) {
+                    // A refusal that won't change (the item is gone, the list was deleted) is dropped;
+                    // a server error is kept for the next try.
+                    android.util.Log.w("PortalSync", "refused ${op}: ${e.message}")
+                    if (e.code >= 500) return false
                 } catch (e: Exception) {
-                    // Portal refused it (the item is gone, the list was deleted): nothing to retry.
+                    android.util.Log.w("PortalSync", "send failed ${op}: $e")
+                    return false // no connection, or an answer that couldn't be read: keep it and try again
                 }
                 synchronized(this) { setOps(c, ops(c).filter { it.optString("k") != op.optString("k") }) }
             }
