@@ -21,7 +21,7 @@ class QuickAddActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val lists = TodoRepo.cached(this).lists
-        val text = EditText(this).apply {
+        val edit = EditText(this).apply {
             hint = "Add item"
             setHintTextColor(getColor(R.color.ink2))
             setTextColor(getColor(R.color.ink))
@@ -34,29 +34,30 @@ class QuickAddActivity : Activity() {
             setSelection(lists.indexOfFirst { it.id == "main" }.coerceAtLeast(0))
         }
         listSpinner = spinner
-        val date = Button(this).apply {
-            text = "Date"
-            isAllCaps = false
-            setOnClickListener {
-                val d = due ?: LocalDate.now()
-                DatePickerDialog(context, { _, y, m, day -> due = LocalDate.of(y, m + 1, day); this.text = due.toString() }, d.year, d.monthValue - 1, d.dayOfMonth).apply {
-                    setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "No date") { _, _ -> due = null; this@apply.dismiss(); this@Button.text = "Date" }
-                }.show()
-            }
+        val date = Button(this)
+        date.text = "Date"
+        date.isAllCaps = false
+        date.setOnClickListener {
+            val d = due ?: LocalDate.now()
+            val picker = DatePickerDialog(this, { _, y, m, day -> due = LocalDate.of(y, m + 1, day); date.text = "$y-${m + 1}-$day" }, d.year, d.monthValue - 1, d.dayOfMonth)
+            picker.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "No date") { _, _ -> due = null; date.text = "Date" }
+            picker.show()
         }
-        val add = Button(this).apply { this.text = "Add"; setOnClickListener { submit(text, lists) } }
+        val add = Button(this)
+        add.text = "Add"
+        add.setOnClickListener { submit(edit, lists) }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(8))
-            addView(text, -1, -2)
+            addView(edit, -1, -2)
             addView(LinearLayout(context).apply {
                 addView(spinner, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(date, LinearLayout.LayoutParams(-2, -2))
                 addView(add, LinearLayout.LayoutParams(-2, -2))
             }, -1, -2)
         })
-        text.requestFocus()
-        text.postDelayed({ getSystemService(InputMethodManager::class.java).showSoftInput(text, InputMethodManager.SHOW_IMPLICIT) }, 150)
+        edit.requestFocus()
+        edit.postDelayed({ getSystemService(InputMethodManager::class.java).showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) }, 150)
     }
 
     private lateinit var listSpinner: Spinner
