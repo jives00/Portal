@@ -139,17 +139,14 @@ class TodoWidget : AppWidgetProvider() {
                     v.setTextViewText(R.id.row_due, day.format(due))
                     v.setTextColor(R.id.row_due, if (day < today) 0xFFFFB4AB.toInt() else context.getColor(R.color.ink2))
                 }
-                when (completing[i.id]) {
-                    null -> v.setOnClickFillInIntent(R.id.row_check, Intent().putExtra(EXTRA_ITEM, i.id))
-                    else -> {
-                        v.setImageViewResource(R.id.row_check, R.drawable.ic_check_circle)
-                        if (completing[i.id] == FADING) {
-                            v.setInt(R.id.row_check, "setImageAlpha", 90)
-                            v.setTextColor(R.id.row_text, 0x66F2F4F7)
-                            v.setTextColor(R.id.row_due, 0x669AA4B2)
-                        }
-                    }
-                }
+                // Rows are reused by the launcher, so every row sets all of its state, not just the odd ones.
+                val stage = completing[i.id]
+                v.setImageViewResource(R.id.row_check, if (stage == null) R.drawable.ic_circle else R.drawable.ic_check_circle)
+                v.setInt(R.id.row_check, "setImageAlpha", if (stage == FADING) 90 else 255)
+                v.setTextColor(R.id.row_text, if (stage == FADING) 0x66F2F4F7 else context.getColor(R.color.ink))
+                if (day != null && stage == FADING) v.setTextColor(R.id.row_due, 0x669AA4B2)
+                if (stage == null) v.setOnClickFillInIntent(R.id.row_check, Intent().putExtra(EXTRA_ITEM, i.id))
+                else v.setOnClickFillInIntent(R.id.row_check, Intent()) // already done: a tap does nothing
                 items.addItem(row++, v)
             }
 
